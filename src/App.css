@@ -35,6 +35,15 @@ header .wx { color: #cbc4b8; font-variant-numeric: tabular-nums; }
 @keyframes cap { 0% { opacity: 0; } 12%, 80% { opacity: 1; } 100% { opacity: 0; } }
 .count { position: absolute; inset: 0; display: grid; place-items: center; font: 700 clamp(110px, 24vw, 300px) / 1 'Songti TC', 'Noto Serif TC', serif; pointer-events: none; color: #fff; text-shadow: 0 0 60px rgb(0 0 0 / 0.55); animation: count 1s both; }
 @keyframes count { 0% { opacity: 0.85; transform: scale(1.06); } 100% { opacity: 0; transform: scale(0.94); } }
+.ready { position: absolute; right: max(18px, env(safe-area-inset-right)); top: 76px; width: 300px; max-height: calc(100svh - 150px); box-sizing: border-box; padding: 16px; background: rgb(12 12 16 / 0.8); backdrop-filter: blur(18px); border-radius: 8px; display: flex; flex-direction: column; gap: 10px; }
+.ready h3 { font-size: 20px; }
+.ready div { display: flex; flex-direction: column; gap: 4px; overflow-y: auto; min-height: 0; }
+.ready div button { flex: none; text-align: left; padding: 3px 12px; border-radius: 5px; background: rgb(255 255 255 / 0.06); line-height: 1.35; transition: background 0.2s; }
+.ready div button:hover { background: rgb(255 255 255 / 0.14); }
+.ready div button[aria-pressed='true'] { background: #f3efe8; color: #14110d; }
+.ready b { display: block; font-size: 15px; } .ready span { font-size: 13px; opacity: 0.78; }
+.ready p { font-size: 13px; line-height: 1.5; color: #cfc8bd; }
+footer button:disabled { opacity: 0.4; cursor: default; }
 .again { position: absolute; left: 50%; bottom: 120px; translate: -50% 0; padding: 13px 28px; background: #f3efe8; color: #14110d; font-weight: 600; border-radius: 4px; }
 
 footer { position: absolute; left: 0; right: 0; bottom: 0; display: flex; align-items: center; gap: 16px; padding: 14px max(24px, env(safe-area-inset-right)) max(16px, env(safe-area-inset-bottom)) max(24px, env(safe-area-inset-left)); font-size: 14px; background: linear-gradient(to top, rgb(5 5 8 / 0.78), transparent); }
@@ -65,5 +74,8 @@ aside { position: absolute; right: max(18px, env(safe-area-inset-right)); bottom
 @media (max-width: 900px) {
   .years { left: 12px; right: 12px; } .years button { flex: 1; min-width: 0; padding: 0; font-size: 13px; }
   header { top: 72px; left: 16px; max-width: 80vw; } footer { gap: 12px; padding-inline: 14px; font-size: 13px; } footer .opt { display: none; } .cap { bottom: 226px; left: 16px; }
+}
+@media (max-width: 700px) {
+  .ready { top: auto; bottom: 72px; left: 16px; right: 16px; width: auto; } .ready div { flex-direction: row; overflow-x: auto; scroll-snap-type: x proximity; } .ready div button { width: 186px; padding: 9px 12px; scroll-snap-align: start; }
 }
 @media (prefers-reduced-motion: reduce) { .count { animation-name: none; } }

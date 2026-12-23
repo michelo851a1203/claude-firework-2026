@@ -21,10 +21,11 @@ export const VIEWS: View[] = [
   { id: 'west', name: '信義路五段', note: '西 320 m，世貿旁', x: -292, z: 130, pitch: 0.62, r: 60, n: 800, fov: 74 },
   { id: 'south', name: '四四南村', note: '西南 390 m', x: -246, z: 314, pitch: 0.56, r: 45, n: 420, fov: 72 },
   { id: 'hill', name: '象山 六巨石', note: '東南 1.3 km，登高遠眺', x: 1125, z: 745, pitch: 0.1, r: 14, n: 50, fov: 46 },
-  { id: 'base', name: '101 正下方', note: '仰望塔身', x: -78, z: -150, pitch: 1.0, r: 40, n: 160, fov: 82 },
+  { id: 'base', name: '101 正下方', note: '南側塔腳，抬頭就是塔身', x: 6, z: 58, pitch: 1.16, r: 34, n: 130, fov: 85 },
+  { id: 'xinyi', name: '信義路 101 前', note: '南 130 m，仰望全塔', x: -14, z: 130, pitch: 1.0, r: 40, n: 320, fov: 84 },
   { id: 'air', name: '空拍視角', note: '北 590 m，離地 330 m', x: -190, z: -560, pitch: 0.02, y: 330, r: 0, n: 0, fov: 58 },
 ]
-export interface Snapshot { t: number; dur: number; show: number; chapter: number; shots: number; playing: boolean; fps: number; fly: boolean; stars: number }
+export interface Snapshot { view: number; standby: boolean; t: number; dur: number; show: number; chapter: number; shots: number; playing: boolean; fps: number; fly: boolean; stars: number }
 
 export class World {
   r: THREE.WebGLRenderer; scene = new THREE.Scene(); fxScene = new THREE.Scene(); cam = new THREE.PerspectiveCamera(60, 1, 0.25, 16000)
@@ -84,9 +85,10 @@ export class World {
   resize = () => {
     const w = window.innerWidth, h = window.innerHeight, d = this.maxDpr * this.scale
     this.r.setPixelRatio(d); this.r.setSize(w, h, false); const W = this.r.domElement.width, H = this.r.domElement.height
-    this.post.size(W, H); this.refl.setSize(Math.max(256, W >> 1), Math.max(256, H >> 1)); this.cam.aspect = w / h; this.cam.updateProjectionMatrix()
+    this.post.size(W, H); sparkUniforms.uDepth.value = this.post.scene.depthTexture; this.refl.setSize(Math.max(256, W >> 1), Math.max(256, H >> 1)); this.cam.aspect = w / h; this.cam.updateProjectionMatrix()
   }
-  goto(i: number) { const v = VIEWS[i]; this.controls.fov = v.fov ?? 60; this.cam.fov = this.controls.fov; this.cam.updateProjectionMatrix(); this.controls.place(v.x, v.z, { pitch: v.pitch }, v.y); this.fade = 0; this.cam.position.set(v.x, v.y ?? 1.7, v.z); this.aimClawd() }
+  viewIx = 0
+  goto(i: number) { const v = VIEWS[i]; if (!v) return; this.viewIx = i; this.controls.fov = v.fov ?? 60; this.cam.fov = this.controls.fov; this.cam.updateProjectionMatrix(); this.controls.place(v.x, v.z, { pitch: v.pitch }, v.y); this.fade = 0; this.cam.position.set(v.x, v.y ?? 1.7, v.z); this.aimClawd() }
   selectShow(i: number, play = true) {
     this.showIx = i; this.show = SHOWS[i]; const w = this.show.wx
     windVec(w.dir, U.uWindDir.value); U.uW10.value = w.w10; U.uWA.value = Math.log(w.w100 / w.w10) / Math.LN10
@@ -95,6 +97,10 @@ export class World {
     const f = this.show.ledFaces ?? [0, 0, 0, 0]; this.tower.ledFaces.value.set(...f); this.tower.ledOn.value = this.show.led ? 1 : 0
     const S = new Score(this.fx); this.show.score(S); this.cues = S.done(); this.seek(-12); this.playing = play; this.onChapter()
   }
+  /** parked before the countdown: the visitor can look and walk around until begin() */
+  get standby() { return !this.playing && this.t <= -12 }
+  hold() { this.seek(-12); this.playing = false }
+  begin() { this.seek(-10.8); this.playing = true }
   /** jump anywhere: rebuild live stars and pre-roll the smoke */
   seek(t: number) {
     this.t = t; U.uT.value = t; this.ci = 0; this.pts.clear(); this.rib.clear(); this.fx.glows.length = 0; this.fx.shots = 0; this.smoke.clear(this.r); this.sound.silence(); this.fx.silent = true; CLAWD.start.value = -1e9
@@ -166,7 +172,7 @@ export class World {
     this.smoke.render(r, c, this.post.scene.depthTexture!, this.post.smoke, this.frame, 60)
     this.post.render(r, { exposure: this.exp, bloom: 0.055 + this.show.wx.rain * 0.05, time: U.uTime.value, fade: sstep(0, 1, this.fade), wide: this.show.wx.rain })
   }
-  snapshot(): Snapshot { return { t: this.t, dur: this.show.dur, show: this.showIx, chapter: this.chapter(), shots: this.fx.shots, playing: this.playing, fps: Math.round(1000 / this.ft), fly: this.controls?.fly ?? false, stars: this.pts.live } }
+  snapshot(): Snapshot { return { view: this.viewIx, standby: this.standby, t: this.t, dur: this.show.dur, show: this.showIx, chapter: this.chapter(), shots: this.fx.shots, playing: this.playing, fps: Math.round(1000 / this.ft), fly: this.controls?.fly ?? false, stars: this.pts.live } }
   /** deterministic frame for tests / captures */
   capture(t: number, pre = 3) { this.playing = false; this.auto = false; const a = Math.max(-12, t - pre); this.seek(a); this.playing = true; for (let k = 0; this.t < t && k < 2000; k++) this.step(1 / 30); this.playing = false; this.fade = 1; this.render() }
 }

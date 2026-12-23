@@ -35,7 +35,11 @@ export class Post {
         h*=1.25; float pk=max(h.r,max(h.g,h.b))+1e-5; vec3 hp=h/pk*film(vec3(pk)).g; hp=mix(hp,vec3(film(vec3(pk)).g),smoothstep(7.,70.,pk)); vec3 m=mix(film(h),hp,.55); m=mix(vec3(dot(m,vec3(.2126,.7152,.0722))),m,1.1); m=pow(max(m,0.),vec3(1./2.2)); float g=h21(gl_FragCoord.xy+fract(uTime)*917.)-.5; m+=g*.022*(1.-m*.7); o=vec4(m*uFade,1.); }`, { t: { value: this.hdr.texture }, tB: { value: this.mips[0].texture }, uE: { value: 1 }, uB: { value: 0.06 }, uTime: { value: 0 }, uFade: { value: 1 }, uRes: { value: new THREE.Vector2() } })
   }
   size(w: number, h: number) {
-    this.scene.setSize(w, h); this.sparks.setSize(w, h); this.hdr.setSize(w, h)
+    if (this.scene.width !== w || this.scene.height !== h) {
+      // the depth texture is also sampled by the spark shaders, so it must be replaced at the new size rather than reused
+      const old = this.scene.depthTexture; this.scene.setSize(w, h); this.scene.depthTexture = new THREE.DepthTexture(w, h, THREE.UnsignedIntType); old?.dispose()
+    }
+    this.sparks.setSize(w, h); this.hdr.setSize(w, h)
     this.smoke.setSize(Math.ceil(w * this.smokeScale), Math.ceil(h * this.smokeScale))
     let a = w, b = h; for (const m of this.mips) { a = Math.max(2, a >> 1); b = Math.max(2, b >> 1); m.setSize(a, b) }
   }

@@ -33,14 +33,15 @@ export default function App() {
   }, [])
   useEffect(() => { if (!world) return; const id = setInterval(() => setS(world.snapshot()), 200); return () => clearInterval(id) }, [world])
 
-  const choose = useCallback((i: number) => { if (!world) return; world.sound.start(); setBegun(true); world.selectShow(i); setInfo(false) }, [world])
-  const begin = () => { if (!world) return; world.sound.start(); world.seek(-12); world.playing = true; setBegun(true); if (!touch) world.controls.lock() }
+  const choose = useCallback((i: number) => { if (!world) return; world.sound.start(); setBegun(true); world.selectShow(i, false); setInfo(false); setViews(false) }, [world])
+  const enter = () => { if (!world) return; world.sound.start(); world.hold(); setBegun(true); setS(world.snapshot()) }
+  const start = useCallback(() => { if (!world) return; world.sound.start(); world.begin(); setViews(false); setS(world.snapshot()); if (!touch) world.controls.lock() }, [world])
   useEffect(() => {
     const k = (e: KeyboardEvent) => { if (!world || e.metaKey || e.ctrlKey || e.repeat) return
-      if (e.code === 'KeyH') setUi((v) => !v); else if (e.code === 'KeyM') setMute((m) => { world.sound.setMuted(!m); return !m }); else if (e.code === 'KeyR') { world.seek(-10); world.playing = true } else if (e.code === 'KeyP') world.playing = !world.playing
-      else if (/^Digit[1-8]$/.test(e.code)) world.goto(Number(e.code.slice(5)) - 1); else if (e.code === 'BracketRight') choose((world.showIx + 1) % SHOWS.length); else if (e.code === 'BracketLeft') choose((world.showIx + SHOWS.length - 1) % SHOWS.length) }
+      if (e.code === 'KeyH') setUi((v) => !v); else if (e.code === 'KeyM') setMute((m) => { world.sound.setMuted(!m); return !m }); else if (e.code === 'KeyR') world.hold(); else if (e.code === 'Enter' && begun && world.standby) { e.preventDefault(); start() } else if (e.code === 'KeyP') { if (world.standby) start(); else world.playing = !world.playing }
+      else if (/^Digit[1-9]$/.test(e.code)) world.goto(Number(e.code.slice(5)) - 1); else if (e.code === 'BracketRight') choose((world.showIx + 1) % SHOWS.length); else if (e.code === 'BracketLeft') choose((world.showIx + SHOWS.length - 1) % SHOWS.length) }
     window.addEventListener('keydown', k); return () => window.removeEventListener('keydown', k)
-  }, [world, choose])
+  }, [world, choose, start, begun])
 
   const show = SHOWS[s?.show ?? 5], ch = show.chapters[s?.chapter ?? 0], t = s?.t ?? -10, ended = !!s && !s.playing && t > show.dur
   return (
@@ -51,28 +52,34 @@ export default function App() {
         <div className="gate">
           <h1>台北 101 跨年煙火</h1>
           <p className="lead">站在信義區的街上，重看六個真實的跨年夜，還有一場只存在於這裡的演出。</p>
-          {world ? <button className="go" onClick={begin}>開始倒數</button> : <div className="bar" role="progressbar" aria-valuenow={Math.round(load.p * 100)}><i style={{ width: `${load.p * 100}%` }} /><span>{load.s}</span></div>}
-          <p className="keys">{touch ? '左下搖桿移動，拖曳畫面轉動視角，雙指縮放' : 'WASD 移動・滑鼠或觸控板轉動視角・空白鍵跳躍・Shift 奔跑'}<br />建議開啟聲音，爆炸聲會依距離延遲抵達</p>
+          {world ? <button className="go" onClick={enter}>進入現場</button> : <div className="bar" role="progressbar" aria-valuenow={Math.round(load.p * 100)}><i style={{ width: `${load.p * 100}%` }} /><span>{load.s}</span></div>}
+          <p className="keys">{touch ? '左下搖桿移動，拖曳畫面轉動視角，雙指縮放' : 'WASD 移動・滑鼠或觸控板轉動視角・空白鍵跳躍・Shift 奔跑'}<br />進場後先選年份和觀看地點，準備好再開始倒數<br />建議開啟聲音，爆炸聲會依距離延遲抵達</p>
         </div>)}
       {world && s && begun && ui && <>
         <nav className="years" aria-label="選擇年份">{SHOWS.map((h, i) => <button key={h.id} aria-pressed={i === s.show} className={h.id === 'claude' ? 'sp' : ''} onClick={(e) => { choose(i); e.currentTarget.blur() }}>{h.tab}</button>)}</nav>
         <header><h2>{show.title}</h2><p>{show.sub}</p><p className="wx">{show.date}<br />{show.wx.text}</p></header>
         {t >= 0 && t < show.dur && <section className="cap" key={show.id + s.chapter}><h3>{ch.name}</h3><p>{ch.note}</p></section>}
         {t < 0 && t > -10 && <div className="count" key={Math.ceil(-t)}>{Math.ceil(-t)}</div>}
-        {ended && <button className="again" onClick={() => { world.seek(-10); world.playing = true }}>再看一次</button>}
+        {ended && <button className="again" onClick={() => { world.hold(); setS(world.snapshot()) }}>再看一次</button>}
+        {s.standby && <section className="ready" aria-label="選擇觀看地點">
+          <h3>你想站在哪裡看？</h3>
+          <div>{VIEWS.map((v, i) => <button key={v.id} aria-pressed={i === s.view} onClick={(e) => { world.goto(i); setS(world.snapshot()); e.currentTarget.blur() }}><b>{v.name}</b><span>{v.note}</span></button>)}</div>
+          <button className="go" onClick={start}>開始倒數</button>
+          <p>{touch ? '拖曳畫面可以先環顧四周' : '也可以先用 WASD 走到喜歡的位置，再按 Enter 開始'}</p>
+        </section>}
         <footer>
-          <button onClick={() => { if (ended) world.seek(-10); world.playing = !world.playing; setS(world.snapshot()) }} aria-label={s.playing ? '暫停' : '播放'}>{s.playing ? '暫停' : '播放'}</button>
+          <button onClick={() => { if (world.standby) return start(); if (ended) world.hold(); else world.playing = !world.playing; setS(world.snapshot()) }} aria-label={s.playing ? '暫停' : '播放'}>{s.playing ? '暫停' : '播放'}</button>
           <span className="tm">{mmss(t)}</span>
           <div className="track"><input type="range" aria-label="時間軸" min={-10} max={show.dur} step={0.5} value={Math.min(t, show.dur)} onChange={(e) => { world.seek(Number(e.target.value)); world.playing = true }} onPointerUp={(e) => e.currentTarget.blur()} />{show.chapters.slice(1).map((c) => <i key={c.t} style={{ left: `${((c.t + 10) / (show.dur + 10)) * 100}%` }} />)}</div>
           <span className="tm">{mmss(show.dur)}</span>
-          <button onClick={() => { setViews(!views); setInfo(false) }} aria-expanded={views}>視角</button>
+          <button disabled={s.standby} onClick={() => { setViews(!views); setInfo(false) }} aria-expanded={views}>視角</button>
           <button onClick={() => { setInfo(!info); setViews(false) }} aria-expanded={info}>考據</button>
           <button onClick={() => { world.sound.setMuted(!mute); setMute(!mute) }}>{mute ? '開聲音' : '靜音'}</button>
           <button className="opt" onClick={() => { world.sound.music = !music; setMusic(!music) }}>{music ? '關配樂' : '開配樂'}</button>
         </footer>
-        {views && <aside className="views">{VIEWS.map((v, i) => <button key={v.id} onClick={(e) => { world.goto(i); setViews(false); e.currentTarget.blur() }}><kbd>{i + 1}</kbd><b>{v.name}</b><span>{v.note}</span></button>)}<p>{s.fly ? '飛行中：空白鍵上升、C 下降、F 落地' : 'F 切換自由飛行，H 隱藏介面，P 暫停，R 重來'}</p></aside>}
+        {views && !s.standby && <aside className="views">{VIEWS.map((v, i) => <button key={v.id} onClick={(e) => { world.goto(i); setViews(false); e.currentTarget.blur() }}><kbd>{i + 1}</kbd><b>{v.name}</b><span>{v.note}</span></button>)}<p>{s.fly ? '飛行中：空白鍵上升、C 下降、F 落地' : 'F 切換自由飛行，H 隱藏介面，P 暫停，R 重來'}</p></aside>}
         {info && <aside className="info"><h3>{show.tab} 的還原依據</h3><dl><dt>有紀錄可查</dt><dd>{show.known}</dd><dt>本作推定</dt><dd>{show.guess}</dd><dt>規模</dt><dd>{show.dur} 秒，{show.shots}。模擬已施放 {s.shots.toLocaleString()} 發，畫面上約 {s.stars.toLocaleString()} 顆星體。</dd><dt>風</dt><dd>{show.id === 'claude' ? '自訂。' : '採用當晚零時 ERA5 再分析資料的 10 m 與 100 m 風速風向，煙與火星皆依此飄移。'}</dd></dl>{show.sources.length > 0 && <p>{show.sources.map((u) => <a key={u} href={u.split(' ')[0]} target="_blank" rel="noreferrer">{new URL(u.split(' ')[0]).hostname}</a>)}</p>}<p className="osm">城市圖資 © <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noreferrer">OpenStreetMap contributors</a>（ODbL）。氣象與高程 Open‑Meteo / Copernicus。非官方作品，與台北 101 無關。</p></aside>}
-        {touch && <><Stick world={world} /><button className="jump" onPointerDown={() => world.controls.jump()}>跳</button></>}
+        {touch && !s.standby && <><Stick world={world} /><button className="jump" onPointerDown={() => world.controls.jump()}>跳</button></>}
       </>}
     </main>
   )
