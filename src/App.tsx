@@ -1,0 +1,79 @@
+import { useCallback, useEffect, useRef, useState } from 'react'
+import { World, VIEWS, type Snapshot } from './engine/World'
+import { SHOWS } from './engine/shows'
+import './App.css'
+
+const Q = new URLSearchParams(location.search)
+const touch = matchMedia('(pointer: coarse)').matches
+const mmss = (t: number) => (t < 0 ? `−${Math.ceil(-t)}` : `${Math.floor(t / 60)}:${String(Math.floor(t % 60)).padStart(2, '0')}`)
+
+function Stick({ world }: { world: World }) {
+  const [p, set] = useState({ x: 0, y: 0 }), id = useRef<number | null>(null)
+  const mv = (e: React.PointerEvent<HTMLDivElement>) => { if (id.current !== e.pointerId) return; const b = e.currentTarget.getBoundingClientRect(); let x = (e.clientX - b.left - b.width / 2) / 44, y = (e.clientY - b.top - b.height / 2) / 44; const l = Math.hypot(x, y); if (l > 1) { x /= l; y /= l } world.controls.stick = { x, y }; set({ x, y }) }
+  const end = () => { id.current = null; world.controls.stick = { x: 0, y: 0 }; set({ x: 0, y: 0 }) }
+  return <div className="stick" onPointerDown={(e) => { id.current = e.pointerId; e.currentTarget.setPointerCapture(e.pointerId); mv(e) }} onPointerMove={mv} onPointerUp={end} onPointerCancel={end}><i style={{ transform: `translate(${p.x * 40}px,${p.y * 40}px)` }} /></div>
+}
+
+export default function App() {
+  const cv = useRef<HTMLCanvasElement>(null), [world, setWorld] = useState<World | null>(null), [load, setLoad] = useState({ p: 0, s: '' }), [err, setErr] = useState('')
+  const [begun, setBegun] = useState(Q.has('auto')), [s, setS] = useState<Snapshot | null>(null), [ui, setUi] = useState(Q.get('ui') !== '0'), [info, setInfo] = useState(false), [mute, setMute] = useState(false), [music, setMusic] = useState(true), [views, setViews] = useState(false)
+
+  useEffect(() => {
+    let w: World, dead = false
+    try { w = new World(cv.current!) } catch (e) { queueMicrotask(() => setErr(String(e))); return }
+    void w.init((p, m) => { if (!dead) setLoad({ p, s: m }) }).then(() => {
+      if (dead) return
+      const i = SHOWS.findIndex((h) => h.id === Q.get('show')); if (i >= 0) w.selectShow(i, false)
+      const v = VIEWS.findIndex((h) => h.id === Q.get('view')); if (v >= 0) w.goto(v)
+      if (Q.has('t')) w.seek(Number(Q.get('t'))); if (Q.has('auto')) w.playing = true
+      if (!Q.has('manual')) w.start()
+      Object.assign(window, { __world: w }); setWorld(w); setS(w.snapshot())
+    }).catch((e) => { console.error(e); setErr(String(e?.message ?? e)) })
+    return () => { dead = true; w.dispose() }
+  }, [])
+  useEffect(() => { if (!world) return; const id = setInterval(() => setS(world.snapshot()), 200); return () => clearInterval(id) }, [world])
+
+  const choose = useCallback((i: number) => { if (!world) return; world.sound.start(); setBegun(true); world.selectShow(i); setInfo(false) }, [world])
+  const begin = () => { if (!world) return; world.sound.start(); world.seek(-12); world.playing = true; setBegun(true); if (!touch) world.controls.lock() }
+  useEffect(() => {
+    const k = (e: KeyboardEvent) => { if (!world || e.metaKey || e.ctrlKey || e.repeat) return
+      if (e.code === 'KeyH') setUi((v) => !v); else if (e.code === 'KeyM') setMute((m) => { world.sound.setMuted(!m); return !m }); else if (e.code === 'KeyR') { world.seek(-10); world.playing = true } else if (e.code === 'KeyP') world.playing = !world.playing
+      else if (/^Digit[1-8]$/.test(e.code)) world.goto(Number(e.code.slice(5)) - 1); else if (e.code === 'BracketRight') choose((world.showIx + 1) % SHOWS.length); else if (e.code === 'BracketLeft') choose((world.showIx + SHOWS.length - 1) % SHOWS.length) }
+    window.addEventListener('keydown', k); return () => window.removeEventListener('keydown', k)
+  }, [world, choose])
+
+  const show = SHOWS[s?.show ?? 5], ch = show.chapters[s?.chapter ?? 0], t = s?.t ?? -10, ended = !!s && !s.playing && t > show.dur
+  return (
+    <main className={(ui ? '' : 'bare ') + (show.id === 'claude' ? 'claude' : '')}>
+      <canvas ref={cv} tabIndex={0} aria-label="台北 101 跨年煙火 3D 場景" />
+      {err && <div className="gate"><h1>無法啟動 3D 畫面</h1><p>{err}</p><p>請使用支援 WebGL 2 的瀏覽器，並開啟硬體加速。</p></div>}
+      {!err && !begun && (
+        <div className="gate">
+          <h1>台北 101 跨年煙火</h1>
+          <p className="lead">站在信義區的街上，重看六個真實的跨年夜，還有一場只存在於這裡的演出。</p>
+          {world ? <button className="go" onClick={begin}>開始倒數</button> : <div className="bar" role="progressbar" aria-valuenow={Math.round(load.p * 100)}><i style={{ width: `${load.p * 100}%` }} /><span>{load.s}</span></div>}
+          <p className="keys">{touch ? '左下搖桿移動，拖曳畫面轉動視角，雙指縮放' : 'WASD 移動・滑鼠或觸控板轉動視角・空白鍵跳躍・Shift 奔跑'}<br />建議開啟聲音，爆炸聲會依距離延遲抵達</p>
+        </div>)}
+      {world && s && begun && ui && <>
+        <nav className="years" aria-label="選擇年份">{SHOWS.map((h, i) => <button key={h.id} aria-pressed={i === s.show} className={h.id === 'claude' ? 'sp' : ''} onClick={(e) => { choose(i); e.currentTarget.blur() }}>{h.tab}</button>)}</nav>
+        <header><h2>{show.title}</h2><p>{show.sub}</p><p className="wx">{show.date}<br />{show.wx.text}</p></header>
+        {t >= 0 && t < show.dur && <section className="cap" key={show.id + s.chapter}><h3>{ch.name}</h3><p>{ch.note}</p></section>}
+        {t < 0 && t > -10 && <div className="count" key={Math.ceil(-t)}>{Math.ceil(-t)}</div>}
+        {ended && <button className="again" onClick={() => { world.seek(-10); world.playing = true }}>再看一次</button>}
+        <footer>
+          <button onClick={() => { if (ended) world.seek(-10); world.playing = !world.playing; setS(world.snapshot()) }} aria-label={s.playing ? '暫停' : '播放'}>{s.playing ? '暫停' : '播放'}</button>
+          <span className="tm">{mmss(t)}</span>
+          <div className="track"><input type="range" aria-label="時間軸" min={-10} max={show.dur} step={0.5} value={Math.min(t, show.dur)} onChange={(e) => { world.seek(Number(e.target.value)); world.playing = true }} onPointerUp={(e) => e.currentTarget.blur()} />{show.chapters.slice(1).map((c) => <i key={c.t} style={{ left: `${((c.t + 10) / (show.dur + 10)) * 100}%` }} />)}</div>
+          <span className="tm">{mmss(show.dur)}</span>
+          <button onClick={() => { setViews(!views); setInfo(false) }} aria-expanded={views}>視角</button>
+          <button onClick={() => { setInfo(!info); setViews(false) }} aria-expanded={info}>考據</button>
+          <button onClick={() => { world.sound.setMuted(!mute); setMute(!mute) }}>{mute ? '開聲音' : '靜音'}</button>
+          <button className="opt" onClick={() => { world.sound.music = !music; setMusic(!music) }}>{music ? '關配樂' : '開配樂'}</button>
+        </footer>
+        {views && <aside className="views">{VIEWS.map((v, i) => <button key={v.id} onClick={(e) => { world.goto(i); setViews(false); e.currentTarget.blur() }}><kbd>{i + 1}</kbd><b>{v.name}</b><span>{v.note}</span></button>)}<p>{s.fly ? '飛行中：空白鍵上升、C 下降、F 落地' : 'F 切換自由飛行，H 隱藏介面，P 暫停，R 重來'}</p></aside>}
+        {info && <aside className="info"><h3>{show.tab} 的還原依據</h3><dl><dt>有紀錄可查</dt><dd>{show.known}</dd><dt>本作推定</dt><dd>{show.guess}</dd><dt>規模</dt><dd>{show.dur} 秒，{show.shots}。模擬已施放 {s.shots.toLocaleString()} 發，畫面上約 {s.stars.toLocaleString()} 顆星體。</dd><dt>風</dt><dd>{show.id === 'claude' ? '自訂。' : '採用當晚零時 ERA5 再分析資料的 10 m 與 100 m 風速風向，煙與火星皆依此飄移。'}</dd></dl>{show.sources.length > 0 && <p>{show.sources.map((u) => <a key={u} href={u.split(' ')[0]} target="_blank" rel="noreferrer">{new URL(u.split(' ')[0]).hostname}</a>)}</p>}<p className="osm">城市圖資 © <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noreferrer">OpenStreetMap contributors</a>（ODbL）。氣象與高程 Open‑Meteo / Copernicus。非官方作品，與台北 101 無關。</p></aside>}
+        {touch && <><Stick world={world} /><button className="jump" onPointerDown={() => world.controls.jump()}>跳</button></>}
+      </>}
+    </main>
+  )
+}
