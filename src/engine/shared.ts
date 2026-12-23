@@ -28,6 +28,7 @@ export const U = {
   uReflect: { value: null as THREE.Texture | null },
   uReflMat: { value: new THREE.Matrix4() },
   uReflOn: { value: 1 },
+  uReflLod: { value: 0 }, // compensates the blur for mirrors smaller than the reference size
   uLampOrigin: { value: new THREE.Vector3(-1400, -1400, 2800) },
 }
 
@@ -45,6 +46,17 @@ float h21(vec2 p){ vec3 q=fract(vec3(p.xyx)*.1031); q+=dot(q,q.yzx+33.33); retur
 float h31(vec3 p){ p=fract(p*.1031); p+=dot(p,p.zyx+31.32); return fract((p.x+p.y)*p.z); }
 float vn2(vec2 p){ vec2 i=floor(p),f=fract(p); f=f*f*(3.-2.*f); return mix(mix(h21(i),h21(i+vec2(1,0)),f.x),mix(h21(i+vec2(0,1)),h21(i+vec2(1,1)),f.x),f.y); }
 float fbm2(vec2 p){ float a=.5,s=0.; for(int i=0;i<5;i++){ s+=a*vn2(p); p=p*2.03+17.1; a*=.5; } return s; }
+`
+
+/** 64³ tiling lattice of random values: one filtered lookup replaces eight hashes per noise sample */
+export function noiseTexture() {
+  const n = 64, d = new Uint8Array(n * n * n * 4), R = rng(2049); for (let i = 0; i < d.length; i++) d[i] = R() * 256
+  const t = new THREE.Data3DTexture(d, n, n, n); t.minFilter = t.magFilter = THREE.LinearFilter; t.wrapS = t.wrapT = t.wrapR = THREE.RepeatWrapping; t.needsUpdate = true; return t
+}
+export const GLSL_NOISE = /* glsl */ `
+uniform sampler3D uNoise;
+vec4 noise4(vec3 p){ vec3 i=floor(p),f=p-i; f=f*f*(3.-2.*f); return textureLod(uNoise,(i+f+.5)/64.,0.); }
+float n3(vec3 p){ return noise4(p).r; }
 `
 
 /** deterministic RNG so every show replays (and scrubs) identically */

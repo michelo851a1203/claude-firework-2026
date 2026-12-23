@@ -1,5 +1,5 @@
 import * as THREE from 'three'
-import { U, GLSL_HASH, GLSL_WIND, NL } from './shared'
+import { U, GLSL_HASH, GLSL_NOISE, GLSL_WIND, NL, noiseTexture } from './shared'
 import { FullScreenQuad } from 'three/addons/postprocessing/Pass.js'
 
 /*
@@ -40,17 +40,16 @@ export class Smoke {
   private acc = 0
   amount = 1 // low-smoke shells emit less
   constructor() {
+    const uNoise = { value: noiseTexture() }
     const mk = (t: THREE.TextureDataType) => new THREE.WebGLRenderTarget(NX * GX, NY * GY, { type: t, format: THREE.RGBAFormat, depthBuffer: false, minFilter: THREE.LinearFilter, magFilter: THREE.LinearFilter })
     this.a = mk(THREE.HalfFloatType); this.b = mk(THREE.HalfFloatType); this.light = mk(THREE.HalfFloatType)
     this.sim = new THREE.ShaderMaterial({
       glslVersion: THREE.GLSL3, depthTest: false, depthWrite: false, blending: THREE.NoBlending,
-      uniforms: { uD: { value: null }, uDt: { value: 1 / 30 }, uT: U.uT, uWindDir: U.uWindDir, uW10: U.uW10, uWA: U.uWA, uS: { value: this.src }, uSA: { value: this.srcA }, uN: { value: 0 }, uRain: U.uRain, ...this.box },
+      uniforms: { uNoise, uD: { value: null }, uDt: { value: 1 / 30 }, uT: U.uT, uWindDir: U.uWindDir, uW10: U.uW10, uWA: U.uWA, uS: { value: this.src }, uSA: { value: this.srcA }, uN: { value: 0 }, uRain: U.uRain, ...this.box },
       vertexShader: VS,
       fragmentShader: `in vec2 vUv; out vec4 o; uniform float uDt,uT,uRain; uniform vec4 uS[${MAXS}], uSA[${MAXS}]; uniform int uN;
-      ${VOX}${BOX}${GLSL_WIND}${GLSL_HASH}
-      float n3(vec3 p){ vec3 i=floor(p),f=fract(p); f=f*f*(3.-2.*f);
-        return mix(mix(mix(h31(i),h31(i+vec3(1,0,0)),f.x),mix(h31(i+vec3(0,1,0)),h31(i+vec3(1,1,0)),f.x),f.y),mix(mix(h31(i+vec3(0,0,1)),h31(i+vec3(1,0,1)),f.x),mix(h31(i+vec3(0,1,1)),h31(i+vec3(1,1,1)),f.x),f.y),f.z); }
-      vec3 pot(vec3 p){ return vec3(n3(p),n3(p+31.4),n3(p+77.7)); }
+      ${VOX}${BOX}${GLSL_WIND}${GLSL_HASH}${GLSL_NOISE}
+      vec3 pot(vec3 p){ return noise4(p).rgb; }
       vec3 curl(vec3 p){ const float e=.12; vec3 a=pot(p+vec3(e,0,0))-pot(p-vec3(e,0,0)),b=pot(p+vec3(0,e,0))-pot(p-vec3(0,e,0)),c=pot(p+vec3(0,0,e))-pot(p-vec3(0,0,e));
         return vec3(b.z-c.y,c.x-a.z,a.y-b.x)/(2.*e); }
       void main(){
@@ -92,13 +91,11 @@ export class Smoke {
     })
     this.march = new THREE.ShaderMaterial({
       glslVersion: THREE.GLSL3, depthTest: false, depthWrite: false, blending: THREE.NoBlending,
-      uniforms: { uD: { value: null }, uL: { value: null }, uDepth: { value: null }, uPVI: { value: new THREE.Matrix4() }, uCam: { value: new THREE.Vector3() }, uT: U.uT, uWindDir: U.uWindDir, uW10: U.uW10, uWA: U.uWA, uFrame: { value: 0 }, uHaze: U.uHaze, uHazeCol: U.uHazeCol, uSteps: { value: 56 }, ...this.box }, vertexShader: VS,
-      fragmentShader: `in vec2 vUv; out vec4 o; uniform sampler2D uL,uDepth; uniform mat4 uPVI; uniform vec3 uCam,uHazeCol; uniform float uT,uFrame,uHaze,uSteps;
-      ${VOX}${BOX}${GLSL_WIND}${GLSL_HASH}
-      float n3(vec3 p){ vec3 i=floor(p),f=fract(p); f=f*f*(3.-2.*f);
-        return mix(mix(mix(h31(i),h31(i+vec3(1,0,0)),f.x),mix(h31(i+vec3(0,1,0)),h31(i+vec3(1,1,0)),f.x),f.y),mix(mix(h31(i+vec3(0,0,1)),h31(i+vec3(1,0,1)),f.x),mix(h31(i+vec3(0,1,1)),h31(i+vec3(1,1,1)),f.x),f.y),f.z); }
+      uniforms: { uNoise, uD: { value: null }, uL: { value: null }, uDepth: { value: null }, uS: { value: new THREE.Vector2(1, 1) }, uPVI: { value: new THREE.Matrix4() }, uCam: { value: new THREE.Vector3() }, uT: U.uT, uWindDir: U.uWindDir, uW10: U.uW10, uWA: U.uWA, uFrame: { value: 0 }, uHaze: U.uHaze, uHazeCol: U.uHazeCol, uSteps: { value: 56 }, ...this.box }, vertexShader: VS,
+      fragmentShader: `in vec2 vUv; out vec4 o; uniform sampler2D uL,uDepth; uniform vec2 uS; uniform mat4 uPVI; uniform vec3 uCam,uHazeCol; uniform float uT,uFrame,uHaze,uSteps;
+      ${VOX}${BOX}${GLSL_WIND}${GLSL_HASH}${GLSL_NOISE}
       void main(){
-        float dz=texture(uDepth,vUv).r; vec4 h=uPVI*vec4(vUv*2.-1.,dz*2.-1.,1.); vec3 e=h.xyz/h.w; vec3 rd=e-uCam; float tm=dz>=1.?1e5:length(rd); rd=normalize(rd);
+        float dz=texture(uDepth,vUv*uS).r; vec4 h=uPVI*vec4(vUv*2.-1.,dz*2.-1.,1.); vec3 e=h.xyz/h.w; vec3 rd=e-uCam; float tm=dz>=1.?1e5:length(rd); rd=normalize(rd);
         vec3 ro=toBox(uCam), rb=vec3(dot(rd,uBoxX),rd.y,dot(rd,uBoxZ))/uBoxS; vec3 iv=1./(rb+sign(rb)*1e-7+1e-9);
         vec3 t0=(0.-ro)*iv,t1=(1.-ro)*iv; vec3 a=min(t0,t1),b=max(t0,t1); float n=max(max(a.x,a.y),max(a.z,0.)), f=min(min(b.x,b.y),min(b.z,tm));
         o=vec4(0.,0.,0.,1.); if(f<=n) return;
@@ -145,8 +142,8 @@ export class Smoke {
     while (this.acc >= 1 / 30) { this.step(r, 1 / 30); this.acc -= 1 / 30 }
     this.lit.uniforms.uD.value = this.a.texture; this.pass(r, this.lit, this.light)
   }
-  render(r: THREE.WebGLRenderer, cam: THREE.PerspectiveCamera, depth: THREE.Texture, out: THREE.WebGLRenderTarget, frame: number, steps: number) {
-    const u = this.march.uniforms
+  render(r: THREE.WebGLRenderer, cam: THREE.PerspectiveCamera, depth: THREE.Texture, out: THREE.WebGLRenderTarget, frame: number, steps: number, view: THREE.Vector2) {
+    const u = this.march.uniforms; u.uS.value.copy(view)
     u.uD.value = this.a.texture; u.uL.value = this.light.texture; u.uDepth.value = depth; u.uFrame.value = frame % 32; u.uSteps.value = steps
     u.uPVI.value.multiplyMatrices(cam.projectionMatrix, cam.matrixWorldInverse).invert(); cam.getWorldPosition(u.uCam.value)
     this.pass(r, this.march, out)

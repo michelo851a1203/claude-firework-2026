@@ -61,6 +61,15 @@ aside { position: absolute; right: max(18px, env(safe-area-inset-right)); bottom
 .views kbd { font: inherit; color: #a59d90; grid-row: span 2; }
 .views span { color: #bdb5a8; font-size: 13px; }
 .views p { padding: 8px 10px; color: #bdb5a8; font-size: 13px; }
+/* the quality panel reuses the list style; its rows have no number key */
+.views.quality button { grid-template-columns: 1fr; }
+.views.quality button[aria-pressed='true'] { background: #f3efe8; color: #14110d; }
+.views.quality button[aria-pressed='true'] span { color: #4a443b; }
+@media (min-width: 701px) { .ready ~ .quality { right: calc(max(18px, env(safe-area-inset-right)) + 312px); } }
+.views.quality p { font-variant-numeric: tabular-nums; }
+/* blurring what is behind a panel makes the GPU re-read the canvas every frame */
+.lite :is(.years, .ready, aside) { backdrop-filter: none; }
+.lite :is(.ready, aside) { background: rgb(12 12 16 / 0.97); }
 .info { width: min(430px, calc(100vw - 36px)); box-sizing: border-box; }
 .info h3 { font-size: 19px; margin-bottom: 10px; }
 .info dt { color: var(--ac); margin-top: 10px; }

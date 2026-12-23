@@ -1,5 +1,6 @@
 import * as THREE from 'three'
 import { U, GLSL_WIND, GLSL_HASH } from './shared'
+import { LAYER_MAIN, LAYER_MIRROR } from './Lod'
 
 /*
  * Every star is one closed-form ballistic trajectory (linear drag + gravity + wind-relative
@@ -54,7 +55,7 @@ void main(){
 }`
 const DEPTH_FS = /* glsl */ `
 uniform sampler2D uDepth; uniform float uUseDepth; uniform vec2 uRes;
-void depthCut(){ if(uUseDepth>.5 && gl_FragCoord.z>texture(uDepth,gl_FragCoord.xy/uRes).r+1e-6) discard; }
+void depthCut(){ if(uUseDepth>.5 && gl_FragCoord.z>texelFetch(uDepth,ivec2(gl_FragCoord.xy),0).r+1e-6) discard; }
 `
 const POINT_FS = `precision highp float; in vec3 vCol; in float vWhite; out vec4 o;
 ${DEPTH_FS}
@@ -65,15 +66,18 @@ void main(){ depthCut(); vec2 q=gl_PointCoord*2.-1.; float r=dot(q,q); if(r>1.) 
 const RIB_VS = `${COMMON}
 in vec3 position; in vec4 iA,iB,iC,iD,iE;
 out vec3 vCol; out vec3 vK; out float vSpark;
-vec3 emb(float te,float age,float seed){ float d=age-te; vec3 p=starPos(iA.xyz,iB.xyz,iC.w,iE.x,te);
-  return p+windAt(p.y)*d*.9+vec3(sin(te*31.+seed*40.),-2.2-d*1.1,cos(te*27.+seed*70.))*d*vec3(.7,1.,.7); }
+// position along the trail; the wind terms are shared by the two neighbouring samples each vertex needs
+vec3 ball(float te,vec3 vt){ float k=iC.w; return iA.xyz+vt*te+(iB.xyz-vt)*(1.-exp(-k*te))/k; }
+vec3 emb(vec3 p,vec3 wind,float te,float age,float seed){ float d=age-te;
+  return p+wind*d*.9+vec3(sin(te*31.+seed*40.),-2.2-d*1.1,cos(te*27.+seed*70.))*d*vec3(.7,1.,.7); }
 void main(){
   float age=uT-iA.w, life=iB.w, trail=iE.w;
   if(age<0.||age>life+trail){ gl_Position=vec4(2.,2.,2.,1.); return; }
   float type=floor(mod(iE.z,8.)), tk=floor(iE.z/8.), seed=fract(iE.z);
   float head=min(age,life), tail=min(max(0.,age-trail),head);
   float s=position.x; float te=mix(head,tail,s*s*.6+s*.4);
-  vec3 p=emb(te,age,seed), q=emb(max(te-.03,0.),age,seed); 
+  vec3 vt=windAt(iA.y)*.85+vec3(0.,-iE.x/iC.w,0.); float tq=max(te-.03,0.); vec3 p=ball(te,vt), q=ball(tq,vt), wd=windAt(p.y);
+  p=emb(p,wd,te,age,seed); q=emb(q,wd,tq,age,seed);
   vec4 cp=projectionMatrix*viewMatrix*vec4(p,1.), cq=projectionMatrix*viewMatrix*vec4(q,1.);
   if(cp.w<.5){ gl_Position=vec4(2.,2.,2.,1.); return; }
   vec2 dir=(cp.xy/cp.w-cq.xy/max(cq.w,.5))*uRes; float L=length(dir); dir=L>1e-4?dir/L:vec2(0.,1.);
@@ -96,7 +100,10 @@ void main(){ depthCut();
   float sp=mix(1.,.28+3.2*pow(g,6.),vSpark);
   o=vec4(vCol*e*sp,1.); }`
 
-interface Page { data: Float32Array; buf: THREE.InterleavedBuffer; obj: THREE.Mesh | THREE.Points; n: number; death: number; geo: THREE.BufferGeometry; dirty: number }
+interface Page { twin: THREE.Mesh | null; data: Float32Array; buf: THREE.InterleavedBuffer; obj: THREE.Mesh | THREE.Points; n: number; death: number; geo: THREE.BufferGeometry; dirty: number }
+
+/** ribbon strip using every `step`-th cross-section */
+const strip = (step: number) => { const ix: number[] = []; for (let i = 0; i < SEG; i += step) { const j = i + step; ix.push(i * 2, i * 2 + 1, j * 2, j * 2, i * 2 + 1, j * 2 + 1) } return ix }
 
 export class ParticlePool {
   pages: Page[] = []
@@ -104,6 +111,9 @@ export class ParticlePool {
   group = new THREE.Group()
   mat: THREE.RawShaderMaterial
   live = 0
+  private step = 1
+  /** 1 = smoothest trails; 2, 3… use fewer segments */
+  setStep(k: number) { if (!this.ribbon || k === this.step) return; this.step = k; for (const p of this.pages) p.geo.setIndex(strip(k)) }
   private ribbon: boolean
   constructor(ribbon: boolean, uniforms: Record<string, THREE.IUniform>) {
     this.ribbon = ribbon
@@ -120,10 +130,9 @@ export class ParticlePool {
     if (this.ribbon) {
       const g = new THREE.InstancedBufferGeometry()
       buf = new THREE.InstancedInterleavedBuffer(data, STRIDE, 1)
-      const v: number[] = [], ix: number[] = []
+      const v: number[] = []
       for (let i = 0; i <= SEG; i++) v.push(i / SEG, -1, 0, i / SEG, 1, 0)
-      for (let i = 0; i < SEG; i++) ix.push(i * 2, i * 2 + 1, i * 2 + 2, i * 2 + 2, i * 2 + 1, i * 2 + 3)
-      g.setAttribute('position', new THREE.Float32BufferAttribute(v, 3)); g.setIndex(ix)
+      g.setAttribute('position', new THREE.Float32BufferAttribute(v, 3)); g.setIndex(strip(this.step))
       ;['iA', 'iB', 'iC', 'iD', 'iE'].forEach((k, i) => g.setAttribute(k, at(4, i * 4)))
       g.instanceCount = 0; geo = g; obj = new THREE.Mesh(g, this.mat)
     } else {
@@ -135,7 +144,13 @@ export class ParticlePool {
     buf.setUsage(THREE.DynamicDrawUsage)
     obj.frustumCulled = false; obj.visible = false
     this.group.add(obj)
-    const p: Page = { data, buf, obj, n: 0, death: -1e9, geo, dirty: 0 }
+    let twin: THREE.Mesh | null = null
+    if (this.ribbon) {
+      // the mirror image is small and rippled: a quarter of the segments is enough
+      const g = new THREE.InstancedBufferGeometry(); for (const k in geo.attributes) g.setAttribute(k, geo.attributes[k])
+      g.setIndex(strip(4)); g.instanceCount = 0; twin = new THREE.Mesh(g, this.mat); twin.frustumCulled = false; twin.visible = false; obj.layers.set(LAYER_MAIN); twin.layers.set(LAYER_MIRROR); this.group.add(twin)
+    }
+    const p: Page = { twin, data, buf, obj, n: 0, death: -1e9, geo, dirty: 0 }
     buf.onUpload(() => { p.dirty = p.n })
     this.pages.push(p)
     return p
@@ -157,13 +172,13 @@ export class ParticlePool {
         p.buf.clearUpdateRanges(); p.buf.addUpdateRange(p.dirty * STRIDE, (p.n - p.dirty) * STRIDE); p.buf.needsUpdate = true
       }
       const on = p.n > 0 && p.death > now
-      p.obj.visible = on
+      p.obj.visible = on; if (p.twin) { p.twin.visible = on; (p.twin.geometry as THREE.InstancedBufferGeometry).instanceCount = p.n }
       if (on) this.live += p.n
       if (this.ribbon) (p.geo as THREE.InstancedBufferGeometry).instanceCount = p.n
       else p.geo.setDrawRange(0, p.n)
     }
   }
-  clear() { for (const p of this.pages) { p.n = 0; p.death = -1e9; p.dirty = 0; p.obj.visible = false } this.cur = null }
+  clear() { for (const p of this.pages) { p.n = 0; p.death = -1e9; p.dirty = 0; p.obj.visible = false; if (p.twin) p.twin.visible = false } this.cur = null }
 }
 
 export const sparkUniforms = {

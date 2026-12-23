@@ -1,6 +1,7 @@
 import * as THREE from 'three'
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js'
 import { patchLit, U, rng, sstep, clamp, GLSL_HASH, NL } from './shared'
+import { LAYER_MAIN, LodField, type Wedge } from './Lod'
 
 interface CityData { b: number[][]; roads: number[][]; green: number[][]; water: number[][]; trees: number[]; lamps: number[]; terrain: { x0: number; z0: number; step: number; nx: number; nz: number; e: number[] } | null }
 const ROT = (-1.08 * Math.PI) / 180, CX = 31.3, CZ = 3.6
@@ -8,6 +9,9 @@ const G0 = -1400, GN = 1400, GS = 2 // collision raster
 
 export class City {
   group = new THREE.Group()
+  private fields: LodField[] = []
+  /** picks detail levels for street furniture and trees around the camera */
+  lod(w: Wedge) { for (const f of this.fields) f.update(w) }
   /** 0 free, 1 solid, 2 water */
   grid = new Uint8Array(GN * GN)
   private data!: CityData
@@ -52,23 +56,29 @@ export class City {
 
   // ---------------------------------------------------------------- buildings
   private buildings() {
-    const P: number[] = [], Nn: number[] = [], UV: number[] = [], A: number[] = [], R = rng(77)
+    const R = rng(77)
+    // split into blocks so that everything behind the visitor can be skipped; the outer city goes by compass sector
+    type Chunk = { P: number[]; N: number[]; UV: number[]; A: number[]; I: number[]; far: boolean }
+    const chunks = new Map<string, Chunk>(); let P: number[] = [], Nn: number[] = [], UV: number[] = [], A: number[] = [], I: number[] = []
+    const enter = (x: number, z: number) => { const far = Math.hypot(x, z) > 2350, k = far ? 'f' + Math.floor((Math.atan2(z, x) / 6.28319 + 0.5) * 12) : Math.floor(x / 700) + ',' + Math.floor(z / 700); let c = chunks.get(k); if (!c) chunks.set(k, (c = { P: [], N: [], UV: [], A: [], I: [], far })); ({ P, N: Nn, UV, A, I } = c) }
     const boxes: { x: number; y: number; z: number; sx: number; sy: number; sz: number; r: number; k: number }[] = []
     const beacons: number[] = []
     const wall = (ax: number, az: number, bx: number, bz: number, y0: number, y1: number, cx: number, cz: number, t: number, seed: number, st: number, h: number, u0: number) => {
       const L = Math.hypot(bx - ax, bz - az); if (L < 0.05) return
       const nx = (bz - az) / L, nz = -(bx - ax) / L
       const a2x = cx + (ax - cx) * t, a2z = cz + (az - cz) * t, b2x = cx + (bx - cx) * t, b2z = cz + (bz - cz) * t
-      P.push(ax, y0, az, b2x, y1, b2z, bx, y0, bz, ax, y0, az, a2x, y1, a2z, b2x, y1, b2z)
-      for (let i = 0; i < 6; i++) { Nn.push(nx, 0, nz); A.push(seed, st, h, 0) }
-      UV.push(u0, y0, u0 + L, y1, u0 + L, y0, u0, y0, u0, y1, u0 + L, y1)
+      const o = P.length / 3; P.push(ax, y0, az, b2x, y1, b2z, bx, y0, bz, a2x, y1, a2z); I.push(o, o + 1, o + 2, o, o + 3, o + 1)
+      for (let i = 0; i < 4; i++) { Nn.push(nx, 0, nz); A.push(seed, st, h, 0) }
+      UV.push(u0, y0, u0 + L, y1, u0 + L, y0, u0, y1)
     }
     const add = (pts: number[], h: number, min: number, st: number, flag: number, seed: number, by: number) => {
       const n = pts.length / 2; let cx = 0, cz = 0; for (let i = 0; i < n; i++) { cx += pts[i * 2] / n; cz += pts[i * 2 + 1] / n }
+      enter(cx, cz)
       const t = flag ? 0.62 : 1; let u = 0
       for (let i = 0; i < n; i++) { const j = (i + 1) % n; wall(pts[i * 2], pts[i * 2 + 1], pts[j * 2], pts[j * 2 + 1], by + min, by + h, cx, cz, t, seed, st, h, u); u += Math.hypot(pts[j * 2] - pts[i * 2], pts[j * 2 + 1] - pts[i * 2 + 1]) }
       const v2 = Array.from({ length: n }, (_, i) => new THREE.Vector2(cx + (pts[i * 2] - cx) * t, cz + (pts[i * 2 + 1] - cz) * t))
-      for (const [a, b, c] of THREE.ShapeUtils.triangulateShape(v2, [])) { for (const q of [a, b, c]) { P.push(v2[q].x, by + h, v2[q].y); Nn.push(0, 1, 0); UV.push(v2[q].x, v2[q].y); A.push(seed, st, h, 1) } }
+      const o = P.length / 3; for (const v of v2) { P.push(v.x, by + h, v.y); Nn.push(0, 1, 0); UV.push(v.x, v.y); A.push(seed, st, h, 1) }
+      for (const [a, b, c] of THREE.ShapeUtils.triangulateShape(v2, [])) I.push(o + a, o + b, o + c)
       return [cx, cz]
     }
     this.data.b.forEach((d, idx) => {
@@ -90,8 +100,6 @@ export class City {
       const w = 9 + R() * 22, l = 9 + R() * 26, h = R() < 0.06 ? 40 + R() * 70 : 11 + R() * 20, rr = R() < 0.7 ? 0.02 : R() * 1.5, c = Math.cos(rr), s = Math.sin(rr)
       add([[-w, -l], [w, -l], [w, l], [-w, l]].flatMap(([p, q]) => [x + p * c - q * s, z + p * s + q * c]), h, 0, h > 45 ? 1 : 0, 0, R(), 0)
     }
-    const g = new THREE.BufferGeometry()
-    g.setAttribute('position', new THREE.Float32BufferAttribute(P, 3)); g.setAttribute('normal', new THREE.Float32BufferAttribute(Nn, 3)); g.setAttribute('uv', new THREE.Float32BufferAttribute(UV, 2)); g.setAttribute('aB', new THREE.Float32BufferAttribute(A, 4))
     const m = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.85, metalness: 0, side: THREE.DoubleSide })
     patchLit(m, {
       key: 'bld', vert: 'attribute vec4 aB; varying vec4 vB; varying vec2 vF; varying vec3 vNW;', vertMain: 'vB=aB; vF=uv; vNW=normal;',
@@ -137,12 +145,18 @@ export class City {
         if(vB.z>90.){ float top=vB.z-hr; vec3 cc=mix(vec3(.9,.8,.6),.5+.5*cos(6.283*(sd*5.+vec3(0.,.33,.67))),.45); e+=cc*(smoothstep(7.,5.,top)*.55+exp(-top/16.)*.10); }
         totalEmissiveRadiance+=e*.62; }`,
     })
-    const mesh = new THREE.Mesh(g, m); mesh.frustumCulled = false; this.group.add(mesh)
+    for (const c of chunks.values()) {
+      const g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.Float32BufferAttribute(c.P, 3)); g.setAttribute('normal', new THREE.Float32BufferAttribute(c.N, 3)); g.setAttribute('uv', new THREE.Float32BufferAttribute(c.UV, 2)); g.setAttribute('aB', new THREE.Float32BufferAttribute(c.A, 4)); g.setIndex(c.I)
+      const mesh = new THREE.Mesh(g, m); if (c.far) mesh.layers.set(LAYER_MAIN); this.group.add(mesh)
+    }
 
-    const bg = new THREE.BoxGeometry(1, 1, 1).translate(0, 0.5, 0), cg = new THREE.CylinderGeometry(0.8, 0.8, 1, 12).translate(0, 0.5, 0)
+    const bg = new THREE.BoxGeometry(1, 1, 1).translate(0, 0.5, 0), tank = (n: number) => new THREE.CylinderGeometry(0.8, 0.8, 1, n).translate(0, 0.5, 0)
     const bm = patchLit(new THREE.MeshStandardMaterial({ color: 0x55585a, roughness: 0.8 }), { key: 'plain' }), cm = patchLit(new THREE.MeshStandardMaterial({ color: 0xb8bcc0, roughness: 0.28, metalness: 0.95 }), { key: 'plain' })
     const d = new THREE.Object3D()
-    for (const k of [0, 1]) { const l = boxes.filter((b) => b.k === k), im = new THREE.InstancedMesh(k ? cg : bg, k ? cm : bm, l.length); l.forEach((b, i) => { d.position.set(b.x, b.y, b.z); d.rotation.set(0, b.r, 0); d.scale.set(b.sx, b.sy, b.sz); d.updateMatrix(); im.setMatrixAt(i, d.matrix) }); im.frustumCulled = false; this.group.add(im) }
+    for (const k of [0, 1]) {
+      const M = boxes.filter((b) => b.k === k).map((b) => { d.position.set(b.x, b.y, b.z); d.rotation.set(0, b.r, 0); d.scale.set(b.sx, b.sy, b.sz); d.updateMatrix(); return d.matrix.clone() })
+      const f = new LodField(k ? [tank(12), tank(5)] : [bg], k ? [110, 900] : [2200], k ? cm : bm, M, { radius: 5, height: 5, mirrorLast: 0 }); this.fields.push(f); this.group.add(f.group)
+    }
     const beg = new THREE.BufferGeometry(); beg.setAttribute('position', new THREE.Float32BufferAttribute(beacons, 3))
     this.group.add(new THREE.Points(beg, new THREE.ShaderMaterial({ uniforms: { uTime: U.uTime }, transparent: true, depthWrite: false, blending: THREE.AdditiveBlending,
       vertexShader: 'uniform float uTime; varying float v; void main(){ vec4 mv=modelViewMatrix*vec4(position,1.); gl_Position=projectionMatrix*mv; v=pow(max(0.,sin(uTime*2.1+position.x)),8.); gl_PointSize=clamp(5200./-mv.z,3.,16.); }',
@@ -180,13 +194,13 @@ export class City {
     for (const w of this.data.water) { const p = w.map((v) => v / 10); fill(p, 'rgb(0,255,0)'); this.raster(p, 2) }
     const mt = new THREE.CanvasTexture(mc); mt.flipY = false; mt.anisotropy = 8; mt.generateMipmaps = true; mt.minFilter = THREE.LinearMipmapLinearFilter
 
-    const REFL = `uniform sampler2D uReflect; uniform mat4 uReflMat; uniform float uReflOn,uRain;
-      vec3 refl(vec3 p,vec2 n,float lod){ vec4 q=uReflMat*vec4(p,1.); vec2 u=q.xy/q.w+n; vec3 c=vec3(0.); float s=.012+.02*lod; c+=textureLod(uReflect,u,lod).rgb*.34; c+=textureLod(uReflect,u+vec2(0.,s*.5),lod+.5).rgb*.22; c+=textureLod(uReflect,u-vec2(0.,s*.5),lod+.5).rgb*.22; c+=textureLod(uReflect,u+vec2(0.,s*1.3),lod+1.).rgb*.11; c+=textureLod(uReflect,u-vec2(0.,s*1.3),lod+1.).rgb*.11; return c*uReflOn; }
+    const REFL = `uniform sampler2D uReflect; uniform mat4 uReflMat; uniform float uReflOn,uRain,uReflLod;
+      vec3 refl(vec3 p,vec2 n,float lod){ if(uReflOn<.5) return vec3(0.); lod=max(lod+uReflLod,0.); vec4 q=uReflMat*vec4(p,1.); vec2 u=q.xy/q.w+n; vec3 c=vec3(0.); float s=.012+.02*lod; c+=textureLod(uReflect,u,lod).rgb*.34; c+=textureLod(uReflect,u+vec2(0.,s*.5),lod+.5).rgb*.22; c+=textureLod(uReflect,u-vec2(0.,s*.5),lod+.5).rgb*.22; c+=textureLod(uReflect,u+vec2(0.,s*1.3),lod+1.).rgb*.11; c+=textureLod(uReflect,u-vec2(0.,s*1.3),lod+1.).rgb*.11; return c*uReflOn; }
       vec2 ripple(vec2 p,float t){ vec2 r=vec2(0.); for(int k=0;k<3;k++){ vec2 q=p*(1.6+.7*float(k))+float(k)*7.3; vec2 i=floor(q),f=fract(q)-.5; float h=h21(i); float a=fract(t*1.1+h); vec2 o=(vec2(h21(i+3.),h21(i+9.))-.5)*.5; vec2 d=f-o; float l=length(d); r+=d/(l+1e-3)*sin((l-a*.45)*60.)*exp(-abs(l-a*.45)*24.)*(1.-a); } return r; }`
-    const RU = { uReflect: U.uReflect, uReflMat: U.uReflMat, uReflOn: U.uReflOn, uRain: U.uRain }
+    const RU = { uReflect: U.uReflect, uReflMat: U.uReflMat, uReflOn: U.uReflOn, uReflLod: U.uReflLod, uRain: U.uRain }
     const wetEm = `{ vec3 V=normalize(cameraPosition-vWP); float d=length(cameraPosition-vWP); float NV=max(V.y,.0); float fr=.03+.97*pow(1.-NV,5.);
-        float pud=smoothstep(.5,.64,fbm2(vWP.xz*.16)+uWet*.07)*uWet; vec2 rn=(vec2(fbm2(vWP.xz*3.),fbm2(vWP.zx*3.+9.))-.5)*(1.-pud);
-        vec2 rp=uRain>.01?ripple(vWP.xz*1.4,uTime)*uRain*exp(-d*.06):vec2(0.);
+        float pud=uWet>.01?smoothstep(.5,.64,fbm2(vWP.xz*.16)+uWet*.07)*uWet:0.; vec2 rn=d<260.&&pud<.99?(vec2(fbm2(vWP.xz*3.),fbm2(vWP.zx*3.+9.))-.5)*(1.-pud):vec2(0.);
+        vec2 rp=uRain>.01&&d<90.?ripple(vWP.xz*1.4,uTime)*uRain*exp(-d*.06):vec2(0.);
         float wt=mix(.10,mix(.62,1.,pud),uWet)*gRef; totalEmissiveRadiance+=refl(vWP,rn*.03/(1.+d*.03)+rp*.012,mix(mix(4.4,2.6,uWet),.6,pud))*fr*wt*1.25; }`
     // terrain + ground plane (fine near the centre)
     const N = 220, half = 7000, pos: number[] = [], ix: number[] = [], warp = (t: number) => Math.sign(t) * (Math.abs(t) * 1400 + Math.pow(Math.abs(t), 4) * (half - 1400))
@@ -201,10 +215,10 @@ export class City {
         vec3 pave=mix(vec3(.19,.18,.17),vec3(.26,.245,.23),mix(h21(floor(tl)),.5,smoothstep(.2,.6,ta)))*mix(.75,1.1,n)*(1.-.22*jt); if(mk.b>.45&&mk.r<.3) pave=vec3(.05,.12,.09); 
         vec3 gr=mix(vec3(.018,.035,.012),vec3(.05,.075,.022),n)*(.55+.9*nf); gr=mix(gr,vec3(.008,.017,.007)*(.6+n),hill);
         diffuseColor.rgb=mix(mix(pave,gr,grass),vec3(.004,.008,.009),gWat)*mix(1.,.55,uWet*(1.-grass)*(1.-gWat)); gRef=(1.-grass*.93)*(1.-gWat);
-        wn=(vec2(fbm2(vWP.xz*.8+uTime*.35),fbm2(vWP.zx*.8-uTime*.3))-.5)+(vec2(vn2(vWP.xz*3.+uTime*.9),vn2(vWP.zx*3.1-uTime*.8))-.5)*.4; }`,
+        wn=gWat<.01?vec2(0.):(vec2(fbm2(vWP.xz*.8+uTime*.35),fbm2(vWP.zx*.8-uTime*.3))-.5)+(vec2(vn2(vWP.xz*3.+uTime*.9),vn2(vWP.zx*3.1-uTime*.8))-.5)*.4; }`,
       fragRough: 'roughnessFactor=mix(mix(.88,.35,uWet*gRef),.05,gWat);',
-      fragEmissive: `if(gWat>.01){ vec3 V=normalize(cameraPosition-vWP); float d=length(cameraPosition-vWP); float fr=.03+.97*pow(1.-max(V.y,0.),4.); vec2 rp=uRain>.01?ripple(vWP.xz*1.2,uTime)*uRain*exp(-d*.03):vec2(0.); totalEmissiveRadiance+=refl(vWP,wn*vec2(.02,.075)/(1.+d*.012)+rp*.02,1.5)*fr*gWat*.85; }
-      if(gRef>.05&&vWP.y<1.)` + wetEm,
+      fragEmissive: `if(gWat>.01){ vec3 V=normalize(cameraPosition-vWP); float d=length(cameraPosition-vWP); float fr=.03+.97*pow(1.-max(V.y,0.),4.); vec2 rp=uRain>.01&&d<180.?ripple(vWP.xz*1.2,uTime)*uRain*exp(-d*.03):vec2(0.); totalEmissiveRadiance+=refl(vWP,wn*vec2(.02,.075)/(1.+d*.012)+rp*.02,1.5)*fr*gWat*.85; }
+      if(gRef>.05&&vWP.y<1.&&uReflOn>.5)` + wetEm,
     })
     const gmesh = new THREE.Mesh(gg, gm); gmesh.layers.set(1); gmesh.receiveShadow = false; gmesh.renderOrder = -2; this.group.add(gmesh)
 
@@ -238,27 +252,30 @@ export class City {
   lampPts: number[][] = []
 
   private lamps() {
-    const pole = mergeGeometries([new THREE.CylinderGeometry(0.07, 0.12, 9, 7).translate(0, 4.5, 0).toNonIndexed(), new THREE.CylinderGeometry(0.05, 0.06, 2.2, 6).rotateZ(Math.PI / 2 - 0.12).translate(1.05, 9.05, 0).toNonIndexed(), new THREE.BoxGeometry(0.8, 0.1, 0.3).translate(2.2, 9.14, 0).toNonIndexed()])!
+    const pole = (n: number, open: boolean) => mergeGeometries([new THREE.CylinderGeometry(0.07, 0.12, 9, n, 1, open).translate(0, 4.5, 0), new THREE.CylinderGeometry(0.05, 0.06, 2.2, Math.max(3, n - 1), 1, open).rotateZ(Math.PI / 2 - 0.12).translate(1.05, 9.05, 0), new THREE.BoxGeometry(0.8, 0.1, 0.3).translate(2.2, 9.14, 0)])!
     const pm = patchLit(new THREE.MeshStandardMaterial({ color: 0x3c4246, roughness: 0.5, metalness: 0.7 }), { key: 'plain' }), hm = new THREE.MeshBasicMaterial({ color: new THREE.Color(5, 4.3, 3.3) })
-    const near = this.lampPts.filter((p) => Math.hypot(p[0], p[1]) < 1300), im = new THREE.InstancedMesh(pole, pm, near.length), hd = new THREE.InstancedMesh(new THREE.BoxGeometry(0.7, 0.04, 0.24).translate(2.2, 9.07, 0), hm, near.length), d = new THREE.Object3D()
-    near.forEach((p, i) => { d.position.set(p[0], this.height(p[0], p[1]), p[1]); d.rotation.y = -p[2]; const s = p[3] ? 1 : 0.72; d.scale.setScalar(s); d.updateMatrix(); im.setMatrixAt(i, d.matrix); hd.setMatrixAt(i, d.matrix) })
-    im.frustumCulled = hd.frustumCulled = false; this.group.add(im, hd)
+    const near = this.lampPts.filter((p) => Math.hypot(p[0], p[1]) < 1300), d = new THREE.Object3D()
+    const M = near.map((p) => { d.position.set(p[0], this.height(p[0], p[1]), p[1]); d.rotation.y = -p[2]; const s = p[3] ? 1 : 0.72; d.scale.setScalar(s); d.updateMatrix(); return d.matrix.clone() })
+    const f = new LodField([pole(7, false), pole(3, true)], [70, 1400], pm, M, { radius: 4, height: 10 }), hd = new LodField([new THREE.BoxGeometry(0.7, 0.04, 0.24).translate(2.2, 9.07, 0)], [], hm, M, { radius: 4, height: 10 })
+    this.fields.push(f, hd); this.group.add(f.group, hd.group)
   }
   // ---------------------------------------------------------------- trees
   private trees() {
     const R = rng(9), list: number[][][] = [[], [], []], t = this.data.trees
-    const mkTree = (leaves: number, seed: number, wide: number) => {
-      const r = rng(seed), P: number[] = [], N: number[] = [], K: number[] = []
-      const tri = (a: number[], b: number[], c: number[], n: number[], k: number) => { P.push(...a, ...b, ...c); for (let i = 0; i < 3; i++) { N.push(...n); K.push(k) } }
-      const seg = (a: THREE.Vector3, b: THREE.Vector3, ra: number, rb: number) => { const dir = b.clone().sub(a).normalize(), u = new THREE.Vector3(1, 0, 0.3).cross(dir).normalize(), v = u.clone().cross(dir); for (let i = 0; i < 5; i++) { const p = (q: number, c: THREE.Vector3, rr: number) => { const an = (q / 5) * 6.283; return c.clone().addScaledVector(u, Math.cos(an) * rr).addScaledVector(v, Math.sin(an) * rr) }; const A = p(i, a, ra), B = p(i + 1, a, ra), C1 = p(i, b, rb), D = p(i + 1, b, rb), n = A.clone().sub(a).normalize().toArray(); tri(A.toArray(), C1.toArray(), B.toArray(), n, 0); tri(B.toArray(), C1.toArray(), D.toArray(), n, 0) } }
-      const top = new THREE.Vector3(0.1, 0.42, 0); seg(new THREE.Vector3(), top, 0.028, 0.018); const cl: THREE.Vector3[] = []
-      for (let i = 0; i < 7; i++) { const a = (i / 7) * 6.283 + r(), e = new THREE.Vector3(Math.cos(a) * wide * (0.2 + r() * 0.14), 0.58 + r() * 0.28, Math.sin(a) * wide * (0.2 + r() * 0.14)); seg(top, e, 0.012, 0.004); cl.push(e) } cl.push(new THREE.Vector3(0, 0.84, 0))
-      for (let i = 0; i < leaves; i++) {
-        const c = cl[i % cl.length], a = r() * 6.283, y = r() * 2 - 1, s = Math.sqrt(1 - y * y), q = 0.07 + 0.1 * Math.cbrt(r()), o = new THREE.Vector3(Math.cos(a) * s * wide, y * 0.72, Math.sin(a) * s * wide), p = c.clone().addScaledVector(o, q), n = p.clone().sub(new THREE.Vector3(0, 0.6, 0)).normalize()
-        const u = new THREE.Vector3(r() - 0.5, r() - 0.5, r() - 0.5).normalize(), v = u.clone().cross(new THREE.Vector3(r() - 0.5, r() - 0.5, r() - 0.5)).normalize(), z = 0.032 + r() * 0.02, A = p.clone().addScaledVector(u, z), B = p.clone().addScaledVector(v, z * 0.62), C1 = p.clone().addScaledVector(u, -z), D = p.clone().addScaledVector(v, -z * 0.62)
-        tri(A.toArray(), B.toArray(), C1.toArray(), n.toArray(), 0.5 + r() * 0.5); tri(A.toArray(), C1.toArray(), D.toArray(), n.toArray(), 0.5 + r() * 0.5)
+    /** `keep` of the `leaves` are drawn, enlarged so the crown stays as dense; each level is a subset of the finer one */
+    const mkTree = (leaves: number, seed: number, wide: number, keep = leaves, sides = 5) => {
+      const r = rng(seed), P: number[] = [], N: number[] = [], K: number[] = [], I: number[] = [], grow = Math.sqrt(leaves / keep)
+      const vert = (a: THREE.Vector3, n: number[], k: number) => { P.push(a.x, a.y, a.z); N.push(...n); K.push(k); return K.length - 1 }
+      const seg = (a: THREE.Vector3, b: THREE.Vector3, ra: number, rb: number) => { const dir = b.clone().sub(a).normalize(), u = new THREE.Vector3(1, 0, 0.3).cross(dir).normalize(), v = u.clone().cross(dir), o = K.length; for (let i = 0; i < sides; i++) { const an = (i / sides) * 6.283, n = u.clone().multiplyScalar(Math.cos(an)).addScaledVector(v, Math.sin(an)), e = n.toArray(); vert(a.clone().addScaledVector(n, ra), e, 0); vert(b.clone().addScaledVector(n, rb), e, 0) } for (let i = 0; i < sides; i++) { const j = (i + 1) % sides; I.push(o + i * 2, o + i * 2 + 1, o + j * 2, o + j * 2, o + i * 2 + 1, o + j * 2 + 1) } }
+      const top = new THREE.Vector3(0.1, 0.42, 0); if (keep > 10) seg(new THREE.Vector3(), top, 0.028, 0.018); const cl: THREE.Vector3[] = []
+      for (let i = 0; i < 7; i++) { const a = (i / 7) * 6.283 + r(), e = new THREE.Vector3(Math.cos(a) * wide * (0.2 + r() * 0.14), 0.58 + r() * 0.28, Math.sin(a) * wide * (0.2 + r() * 0.14)); if (keep >= 40) seg(top, e, 0.012, 0.004); cl.push(e) } cl.push(new THREE.Vector3(0, 0.84, 0))
+      for (let i = 0; i < keep; i++) {
+        const c = cl[i % cl.length], a = r() * 6.283, y = r() * 2 - 1, s = Math.sqrt(1 - y * y), q = 0.07 + 0.1 * Math.cbrt(r()), o = new THREE.Vector3(Math.cos(a) * s * wide, y * 0.72, Math.sin(a) * s * wide), p = c.clone().addScaledVector(o, q), n = p.clone().sub(new THREE.Vector3(0, 0.6, 0)).normalize().toArray()
+        const u = new THREE.Vector3(r() - 0.5, r() - 0.5, r() - 0.5).normalize(), v = u.clone().cross(new THREE.Vector3(r() - 0.5, r() - 0.5, r() - 0.5)).normalize(), z = (0.032 + r() * 0.02) * grow
+        const k1 = 0.5 + r() * 0.5, k = (k1 + 0.5 + r() * 0.5) / 2, A = vert(p.clone().addScaledVector(u, z), n, k), B = vert(p.clone().addScaledVector(v, z * 0.62), n, k), C1 = vert(p.clone().addScaledVector(u, -z), n, k), D = vert(p.clone().addScaledVector(v, -z * 0.62), n, k)
+        I.push(A, B, C1, A, C1, D)
       }
-      const g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.Float32BufferAttribute(P, 3)); g.setAttribute('normal', new THREE.Float32BufferAttribute(N, 3)); g.setAttribute('aK', new THREE.Float32BufferAttribute(K, 1)); return g
+      const g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.Float32BufferAttribute(P, 3)); g.setAttribute('normal', new THREE.Float32BufferAttribute(N, 3)); g.setAttribute('aK', new THREE.Float32BufferAttribute(K, 1)); g.setIndex(I); return g
     }
     for (let i = 0; i < t.length; i += 2) { const x = t[i] / 10, z = t[i + 1] / 10; if (this.cell(x, z) === 0) list[Math.hypot(x, z) < 1500 ? 0 : 1].push([x, z, 6 + R() * 5]) }
     // park planting where OSM only has the polygon
@@ -272,9 +289,11 @@ export class City {
       fragColor: 'diffuseColor.rgb=vK<.1?vec3(.09,.07,.05):mix(vec3(.02,.045,.012),vec3(.055,.095,.025),(vK-.5)*2.);', fragEmissive: 'if(vK>.1) totalEmissiveRadiance+=diffuseColor.rgb*lampAt(vWP)*.5;',
     })
     const d = new THREE.Object3D()
-    ;[mkTree(420, 3, 1), mkTree(110, 4, 1), mkTree(90, 6, 1.15)].forEach((g, k) => {
+    const kinds: [number, number, number, number[]][] = [[420, 3, 1, [170, 72, 30, 14, 7]], [110, 4, 1, [80, 48, 24, 12, 7]], [90, 6, 1.15, [70, 40, 20, 9, 5]]]
+    kinds.forEach(([leaves, seed, wide, keep], k) => {
       const cells = new Map<string, number[][]>(); for (const p of list[k]) { const key = Math.floor(p[0] / 500) + ',' + Math.floor(p[1] / 500); (cells.get(key) ?? cells.set(key, []).get(key)!).push(p) }
-      for (const l of cells.values()) { const im = new THREE.InstancedMesh(g, mat, l.length); l.forEach((p, i) => { d.position.set(p[0], this.height(p[0], p[1]) - 0.1, p[1]); d.rotation.y = R() * 6.28; d.scale.set(p[2] * 1.05, p[2], p[2] * 1.05); d.updateMatrix(); im.setMatrixAt(i, d.matrix) }); im.computeBoundingSphere(); this.group.add(im) }
+      const M: THREE.Matrix4[] = []; for (const l of cells.values()) for (const p of l) { d.position.set(p[0], this.height(p[0], p[1]) - 0.1, p[1]); d.rotation.y = R() * 6.28; d.scale.set(p[2] * 1.05, p[2], p[2] * 1.05); d.updateMatrix(); M.push(d.matrix.clone()) }
+      const f = new LodField([mkTree(leaves, seed, wide), ...keep.map((n) => mkTree(leaves, seed, wide, n, 3))], [48, 120, 300, 800, 1500], mat, M, { radius: 8, height: 16, mirror: 2, mirrorLast: 3 }); this.fields.push(f); this.group.add(f.group)
     })
   }
   clear: { x: number; z: number; r: number; dir: number }[] = []

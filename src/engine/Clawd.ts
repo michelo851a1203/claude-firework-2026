@@ -86,7 +86,7 @@ export function makeClawd() {
       float s=uScale*.12*uPx/d; float mx=max(s,1.2); gl_PointSize=min(mx*4.6,70.); vC*=clamp(s/mx,.3,1.);
     }`,
     fragmentShader: `varying vec3 vC; uniform sampler2D uDepth; uniform float uUseDepth; uniform vec2 uRes;
-    void main(){ if(uUseDepth>.5&&gl_FragCoord.z>texture2D(uDepth,gl_FragCoord.xy/uRes).r+1e-6) discard; vec2 q=gl_PointCoord*2.-1.; float r=dot(q,q); if(r>1.) discard; gl_FragColor=vec4(vC*(exp(-r*20.)+exp(-r*5.)*.1),1.); }`,
+    void main(){ if(uUseDepth>.5&&gl_FragCoord.z>texelFetch(uDepth,ivec2(gl_FragCoord.xy),0).r+1e-6) discard; vec2 q=gl_PointCoord*2.-1.; float r=dot(q,q); if(r>1.) discard; gl_FragColor=vec4(vC*(exp(-r*20.)+exp(-r*5.)*.1),1.); }`,
   })
   const pts = new THREE.Points(g, m); pts.frustumCulled = false; pts.visible = false
   return pts

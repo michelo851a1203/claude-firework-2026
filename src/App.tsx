@@ -1,10 +1,18 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { World, VIEWS, type Snapshot } from './engine/World'
 import { SHOWS } from './engine/shows'
+import type { Level, Setting } from './engine/Quality'
 import './App.css'
 
 const Q = new URLSearchParams(location.search)
 const touch = matchMedia('(pointer: coarse)').matches
+const LEVEL: Record<Level, string> = { high: '高', medium: '中', low: '低' }
+const QUALITY: { id: Setting; name: string; note: string }[] = [
+  { id: 'auto', name: '自動', note: '依這台裝置的規格選擇，跟不上時會自動調降' },
+  { id: 'high', name: '高', note: '完整畫質，解析度固定不調降' },
+  { id: 'medium', name: '中', note: '適合 MacBook Air 這類輕薄筆電' },
+  { id: 'low', name: '低', note: '適合較舊的電腦、內建顯示晶片與手機' },
+]
 const mmss = (t: number) => (t < 0 ? `−${Math.ceil(-t)}` : `${Math.floor(t / 60)}:${String(Math.floor(t % 60)).padStart(2, '0')}`)
 
 function Stick({ world }: { world: World }) {
@@ -16,7 +24,7 @@ function Stick({ world }: { world: World }) {
 
 export default function App() {
   const cv = useRef<HTMLCanvasElement>(null), [world, setWorld] = useState<World | null>(null), [load, setLoad] = useState({ p: 0, s: '' }), [err, setErr] = useState('')
-  const [begun, setBegun] = useState(Q.has('auto')), [s, setS] = useState<Snapshot | null>(null), [ui, setUi] = useState(Q.get('ui') !== '0'), [info, setInfo] = useState(false), [mute, setMute] = useState(false), [music, setMusic] = useState(true), [views, setViews] = useState(false)
+  const [begun, setBegun] = useState(Q.has('auto')), [s, setS] = useState<Snapshot | null>(null), [ui, setUi] = useState(Q.get('ui') !== '0'), [info, setInfo] = useState(false), [mute, setMute] = useState(false), [music, setMusic] = useState(true), [views, setViews] = useState(false), [qual, setQual] = useState(false)
 
   useEffect(() => {
     let w: World, dead = false
@@ -33,7 +41,7 @@ export default function App() {
   }, [])
   useEffect(() => { if (!world) return; const id = setInterval(() => setS(world.snapshot()), 200); return () => clearInterval(id) }, [world])
 
-  const choose = useCallback((i: number) => { if (!world) return; world.sound.start(); setBegun(true); world.selectShow(i, false); setInfo(false); setViews(false) }, [world])
+  const choose = useCallback((i: number) => { if (!world) return; world.sound.start(); setBegun(true); world.selectShow(i, false); setInfo(false); setViews(false); setQual(false) }, [world])
   const enter = () => { if (!world) return; world.sound.start(); world.hold(); setBegun(true); setS(world.snapshot()) }
   const start = useCallback(() => { if (!world) return; world.sound.start(); world.begin(); setViews(false); setS(world.snapshot()); if (!touch) world.controls.lock() }, [world])
   useEffect(() => {
@@ -45,7 +53,7 @@ export default function App() {
 
   const show = SHOWS[s?.show ?? 5], ch = show.chapters[s?.chapter ?? 0], t = s?.t ?? -10, ended = !!s && !s.playing && t > show.dur
   return (
-    <main className={(ui ? '' : 'bare ') + (show.id === 'claude' ? 'claude' : '')}>
+    <main className={(ui ? '' : 'bare ') + (show.id === 'claude' ? 'claude ' : '') + (s && s.level !== 'high' ? 'lite' : '')}>
       <canvas ref={cv} tabIndex={0} aria-label="台北 101 跨年煙火 3D 場景" />
       {err && <div className="gate"><h1>無法啟動 3D 畫面</h1><p>{err}</p><p>請使用支援 WebGL 2 的瀏覽器，並開啟硬體加速。</p></div>}
       {!err && !begun && (
@@ -53,7 +61,7 @@ export default function App() {
           <h1>台北 101 跨年煙火</h1>
           <p className="lead">站在信義區的街上，重看六個真實的跨年夜，還有一場只存在於這裡的演出。</p>
           {world ? <button className="go" onClick={enter}>進入現場</button> : <div className="bar" role="progressbar" aria-valuenow={Math.round(load.p * 100)}><i style={{ width: `${load.p * 100}%` }} /><span>{load.s}</span></div>}
-          <p className="keys">{touch ? '左下搖桿移動，拖曳畫面轉動視角，雙指縮放' : 'WASD 移動・滑鼠或觸控板轉動視角・空白鍵跳躍・Shift 奔跑'}<br />進場後先選年份和觀看地點，準備好再開始倒數<br />建議開啟聲音，爆炸聲會依距離延遲抵達</p>
+          <p className="keys">{touch ? '左下搖桿移動，拖曳畫面轉動視角，雙指縮放' : 'WASD 移動・滑鼠或觸控板轉動視角・空白鍵跳躍・連按兩下 W 奔跑'}<br />進場後先選年份和觀看地點，準備好再開始倒數<br />建議開啟聲音，爆炸聲會依距離延遲抵達</p>
         </div>)}
       {world && s && begun && ui && <>
         <nav className="years" aria-label="選擇年份">{SHOWS.map((h, i) => <button key={h.id} aria-pressed={i === s.show} className={h.id === 'claude' ? 'sp' : ''} onClick={(e) => { choose(i); e.currentTarget.blur() }}>{h.tab}</button>)}</nav>
@@ -72,11 +80,13 @@ export default function App() {
           <span className="tm">{mmss(t)}</span>
           <div className="track"><input type="range" aria-label="時間軸" min={-10} max={show.dur} step={0.5} value={Math.min(t, show.dur)} onChange={(e) => { world.seek(Number(e.target.value)); world.playing = true }} onPointerUp={(e) => e.currentTarget.blur()} />{show.chapters.slice(1).map((c) => <i key={c.t} style={{ left: `${((c.t + 10) / (show.dur + 10)) * 100}%` }} />)}</div>
           <span className="tm">{mmss(show.dur)}</span>
-          <button disabled={s.standby} onClick={() => { setViews(!views); setInfo(false) }} aria-expanded={views}>視角</button>
-          <button onClick={() => { setInfo(!info); setViews(false) }} aria-expanded={info}>考據</button>
+          <button disabled={s.standby} onClick={() => { setViews(!views); setInfo(false); setQual(false) }} aria-expanded={views}>視角</button>
+          <button onClick={() => { setInfo(!info); setViews(false); setQual(false) }} aria-expanded={info}>考據</button>
+          <button onClick={() => { setQual(!qual); setInfo(false); setViews(false) }} aria-expanded={qual}>畫質</button>
           <button onClick={() => { world.sound.setMuted(!mute); setMute(!mute) }}>{mute ? '開聲音' : '靜音'}</button>
           <button className="opt" onClick={() => { world.sound.music = !music; setMusic(!music) }}>{music ? '關配樂' : '開配樂'}</button>
         </footer>
+        {qual && <aside className="views quality" aria-label="畫質">{QUALITY.map((q) => <button key={q.id} aria-pressed={q.id === s.setting} onClick={(e) => { world.setQuality(q.id); setS(world.snapshot()); e.currentTarget.blur() }}><b>{q.name}{q.id === 'auto' && s.setting === 'auto' ? `（目前：${LEVEL[s.level]}）` : ''}</b><span>{q.note}</span></button>)}<p>目前 {s.fps} fps，解析度 {Math.round(s.res * 100)}%</p></aside>}
         {views && !s.standby && <aside className="views">{VIEWS.map((v, i) => <button key={v.id} onClick={(e) => { world.goto(i); setViews(false); e.currentTarget.blur() }}><kbd>{i + 1}</kbd><b>{v.name}</b><span>{v.note}</span></button>)}<p>{s.fly ? '飛行中：空白鍵上升、C 下降、F 落地' : 'F 切換自由飛行，H 隱藏介面，P 暫停，R 重來'}</p></aside>}
         {info && <aside className="info"><h3>{show.tab} 的還原依據</h3><dl><dt>有紀錄可查</dt><dd>{show.known}</dd><dt>本作推定</dt><dd>{show.guess}</dd><dt>規模</dt><dd>{show.dur} 秒，{show.shots}。模擬已施放 {s.shots.toLocaleString()} 發，畫面上約 {s.stars.toLocaleString()} 顆星體。</dd><dt>風</dt><dd>{show.id === 'claude' ? '自訂。' : '採用當晚零時 ERA5 再分析資料的 10 m 與 100 m 風速風向，煙與火星皆依此飄移。'}</dd></dl>{show.sources.length > 0 && <p>{show.sources.map((u) => <a key={u} href={u.split(' ')[0]} target="_blank" rel="noreferrer">{new URL(u.split(' ')[0]).hostname}</a>)}</p>}<p className="osm">城市圖資 © <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noreferrer">OpenStreetMap contributors</a>（ODbL）。氣象與高程 Open‑Meteo / Copernicus。非官方作品，與台北 101 無關。</p></aside>}
         {touch && !s.standby && <><Stick world={world} /><button className="jump" onPointerDown={() => world.controls.jump()}>跳</button></>}

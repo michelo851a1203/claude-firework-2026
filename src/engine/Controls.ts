@@ -3,18 +3,22 @@ import type { City } from './City'
 import { clamp } from './shared'
 
 const EYE = 1.66
-/** first-person walker: mouse / trackpad / touch look, WASD, Shift to run, Space to jump, F to fly */
+const DOUBLE_TAP = 300 // ms between two presses of W
+/** first-person walker: mouse / trackpad / touch look, WASD, double-tap W to run, Space to jump, F to fly */
 export class Controls {
   yaw = 0; pitch = 0.3; fov = 60; fly = false; locked = false
   pos = new THREE.Vector3(); vel = new THREE.Vector3()
   stick = { x: 0, y: 0 }
   onFly: (f: boolean) => void = () => {}
-  private keys = new Set<string>(); private grounded = true; private bob = 0; private ty = 0; private tp = 0.3; private el: HTMLElement; private city: City; private off: (() => void)[] = []; private jumpQ = 0; private far = 0
+  private keys = new Set<string>(); private grounded = true; private bob = 0; private ty = 0; private tp = 0.3; private el: HTMLElement; private city: City; private off: (() => void)[] = []; private jumpQ = 0; private far = 0; private run = false; private tapT = -1e9
   constructor(el: HTMLElement, city: City) {
     this.el = el; this.city = city
     const on = (t: EventTarget, k: string, f: (e: never) => void, o?: AddEventListenerOptions) => { t.addEventListener(k, f as EventListener, o); this.off.push(() => t.removeEventListener(k, f as EventListener, o)) }
-    on(window, 'keydown', (e: KeyboardEvent) => { if ((e.target as HTMLElement)?.tagName === 'INPUT' && e.code !== 'Space' && !/^Key/.test(e.code)) return; if (e.metaKey || e.ctrlKey) return; if (e.code === 'Space' || e.code.startsWith('Arrow')) e.preventDefault(); if (e.code === 'Space' && !e.repeat) this.jump(); if (e.code === 'KeyF' && !e.repeat) this.setFly(!this.fly); this.keys.add(e.code) })
-    on(window, 'keyup', (e: KeyboardEvent) => { this.keys.delete(e.code) }); on(window, 'blur', () => this.keys.clear())
+    on(window, 'keydown', (e: KeyboardEvent) => { if ((e.target as HTMLElement)?.tagName === 'INPUT' && e.code !== 'Space' && !/^Key/.test(e.code)) return; if (e.metaKey || e.ctrlKey) return; if (e.code === 'Space' || e.code.startsWith('Arrow')) e.preventDefault(); if (e.code === 'Space' && !e.repeat) this.jump(); if (e.code === 'KeyF' && !e.repeat) this.setFly(!this.fly)
+      // W, W and hold: run until the key is released
+      if (!e.repeat && (e.code === 'KeyW' || e.code === 'ArrowUp')) { this.run = e.timeStamp - this.tapT < DOUBLE_TAP; this.tapT = e.timeStamp }
+      this.keys.add(e.code) })
+    on(window, 'keyup', (e: KeyboardEvent) => { this.keys.delete(e.code); if (e.code === 'KeyW' || e.code === 'ArrowUp') this.run = false }); on(window, 'blur', () => { this.keys.clear(); this.run = false })
     on(document, 'pointerlockchange', () => { this.locked = document.pointerLockElement === el })
     on(document, 'mousemove', (e: MouseEvent) => { if (this.locked && Math.abs(e.movementX) < 300 && Math.abs(e.movementY) < 300) this.look(e.movementX, e.movementY, 0.0021) })
     const pts = new Map<number, { x: number; y: number }>(); let pinch = 0, moved = 0
@@ -43,7 +47,7 @@ export class Controls {
     const e = 1 - Math.exp(-dt * 26); this.yaw += (this.ty - this.yaw) * e; this.pitch += (this.tp - this.pitch) * e
     const K = (a: string, b: string) => (this.keys.has(a) || this.keys.has(b) ? 1 : 0)
     let f = K('KeyW', 'ArrowUp') - K('KeyS', 'ArrowDown') - this.stick.y, r = K('KeyD', 'ArrowRight') - K('KeyA', 'ArrowLeft') + this.stick.x; const l = Math.hypot(f, r); if (l > 1) { f /= l; r /= l }
-    const run = this.keys.has('ShiftLeft') || this.keys.has('ShiftRight'), s = Math.sin(this.yaw), c = Math.cos(this.yaw)
+    const run = this.run, s = Math.sin(this.yaw), c = Math.cos(this.yaw)
     const sp = this.fly ? (run ? 130 : 42) : run ? 9 : 3.4, k = 1 - Math.exp(-dt * (this.grounded || this.fly ? 11 : 2.5))
     this.vel.x += ((-s * f + c * r) * sp - this.vel.x) * k; this.vel.z += ((-c * f - s * r) * sp - this.vel.z) * k
     if (this.fly) {

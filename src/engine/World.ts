@@ -6,11 +6,13 @@ import { FX, type Cue } from './effects'
 import { Tower } from './Tower'
 import { City, makeSky } from './City'
 import { makeCrowd } from './Crowd'
+import { Wedge, LAYER_MAIN, LAYER_MIRROR, type LodField } from './Lod'
 import { CLAWD, makeClawd } from './Clawd'
 import { Lasers } from './Lasers'
 import { Post } from './Post'
 import { Sound } from './Audio'
 import { Controls } from './Controls'
+import { Governor, LOWER, TIERS, detect, fromBenchmark, loadSetting, saveSetting, type Level, type Setting } from './Quality'
 import { SHOWS, Score, CLAWD_T, windVec, type Show } from './shows'
 
 export interface View { id: string; name: string; note: string; x: number; z: number; pitch: number; y?: number; r: number; n: number; fov?: number }
@@ -25,27 +27,31 @@ export const VIEWS: View[] = [
   { id: 'xinyi', name: '信義路 101 前', note: '南 130 m，仰望全塔', x: -14, z: 130, pitch: 1.0, r: 40, n: 320, fov: 84 },
   { id: 'air', name: '空拍視角', note: '北 590 m，離地 330 m', x: -190, z: -560, pitch: 0.02, y: 330, r: 0, n: 0, fov: 58 },
 ]
-export interface Snapshot { view: number; standby: boolean; t: number; dur: number; show: number; chapter: number; shots: number; playing: boolean; fps: number; fly: boolean; stars: number }
+export interface Snapshot { view: number; standby: boolean; t: number; dur: number; show: number; chapter: number; shots: number; playing: boolean; fps: number; setting: Setting; level: Level; res: number; fly: boolean; stars: number }
 
 export class World {
-  r: THREE.WebGLRenderer; scene = new THREE.Scene(); fxScene = new THREE.Scene(); cam = new THREE.PerspectiveCamera(60, 1, 0.25, 16000)
+  r: THREE.WebGLRenderer; scene = new THREE.Scene(); fxScene = new THREE.Scene(); private none = new THREE.Scene(); cam = new THREE.PerspectiveCamera(60, 1, 0.25, 16000)
   post = new Post(); smoke = new Smoke(); tower = new Tower(); city = new City(); lasers = new Lasers(); sound = new Sound()
   pts = new ParticlePool(false, sparkUniforms); rib = new ParticlePool(true, sparkUniforms); fx = new FX(this.pts, this.rib, this.smoke)
   controls!: Controls
   show: Show = SHOWS[5]; showIx = 5; t = -10; playing = false; ready = false
   private cues: Cue[] = []; private ci = 0; private clawd = makeClawd(); private sky = makeSky(); private pl: THREE.PointLight[] = []; private hemi = new THREE.HemisphereLight(0x59606e, 0x2a2622, 0.5)
   private refl: THREE.WebGLRenderTarget; private rcam = new THREE.PerspectiveCamera(); private rain: THREE.Mesh; private frame = 0; private last = 0; private raf = 0; private exp = 1; private ledT = -1; private fade = 0
-  private scale = 1; private maxDpr: number; private ft = 16; private adapt = 0; auto = true
+  private ft = 16; auto = true
+  /** what the visitor chose, and the level it currently resolves to */
+  setting: Setting = loadSetting(); level: Level = 'high'; private detected: Level = 'high'; private cut = true; gov!: Governor
+  private crowd!: LodField; private wedge = new Wedge()
   onChapter: () => void = () => {}
   private canvas: HTMLCanvasElement
   constructor(canvas: HTMLCanvasElement) {
     this.canvas = canvas
     this.r = new THREE.WebGLRenderer({ canvas, antialias: false, powerPreference: 'high-performance', depth: false, stencil: false })
     this.r.toneMapping = THREE.NoToneMapping; this.r.outputColorSpace = THREE.LinearSRGBColorSpace; this.r.autoClear = true
-    this.maxDpr = Math.min(window.devicePixelRatio || 1, 1.75)
+    this.gov = new Governor()
+    this.gov.onOverload = () => { if (this.setting === 'auto' && this.level !== 'low') this.apply(LOWER[this.level]) }
     this.refl = new THREE.WebGLRenderTarget(512, 512, { type: THREE.HalfFloatType, generateMipmaps: true, minFilter: THREE.LinearMipmapLinearFilter, magFilter: THREE.LinearFilter, depthBuffer: true })
     U.uReflect.value = this.refl.texture
-    this.cam.layers.enable(1); this.rcam.layers.set(0)
+    this.cam.layers.enable(LAYER_MAIN); this.rcam.layers.enable(LAYER_MIRROR)
     this.scene.add(this.sky.mesh, this.tower.group, this.city.group, this.hemi)
     const moon = new THREE.DirectionalLight(0x8fa3c8, 0.035); moon.position.set(-0.4, 1, 0.3); this.scene.add(moon)
     for (let i = 0; i < NL; i++) { const l = new THREE.PointLight(0xffffff, 0, 0, 2); this.pl.push(l); this.scene.add(l) }
@@ -60,7 +66,7 @@ export class World {
       vertexShader: `attribute vec4 iO; uniform float uTime,uRain,uW10,uPx; uniform vec3 uWindDir; varying float vA; varying float vS;
         void main(){ if(iO.w>uRain){ gl_Position=vec4(2.,2.,2.,1.); return; } vec3 B=vec3(34.,22.,34.); vec3 v=vec3(0.,-(5.+3.*fract(iO.w*91.)),0.)+uWindDir*uW10*.55; vec3 p=iO.xyz*B+v*uTime; p=mod(p-cameraPosition+B*.5,B)-B*.5+cameraPosition;
           p+=v*.028*position.x; vec3 V=normalize(cameraPosition-p); vec3 s=normalize(cross(v,V)); float d=distance(p,cameraPosition); float w=.0011; float mn=.55*d/uPx; p+=s*position.y*max(w,mn); gl_Position=projectionMatrix*viewMatrix*vec4(p,1.); vA=w/max(w,mn)*smoothstep(.5,2.,d); vS=position.y; }`,
-      fragmentShader: `varying float vA,vS; uniform vec3 uFlash; uniform sampler2D uDepth; uniform float uUseDepth; uniform vec2 uRes; void main(){ if(uUseDepth>.5&&gl_FragCoord.z>texture2D(uDepth,gl_FragCoord.xy/uRes).r) discard; gl_FragColor=vec4((vec3(.16,.15,.14)+uFlash*.0000016)*vA*(1.-vS*vS),1.); }` }))
+      fragmentShader: `varying float vA,vS; uniform vec3 uFlash; uniform sampler2D uDepth; uniform float uUseDepth; uniform vec2 uRes; void main(){ if(uUseDepth>.5&&gl_FragCoord.z>texelFetch(uDepth,ivec2(gl_FragCoord.xy),0).r) discard; gl_FragColor=vec4((vec3(.16,.15,.14)+uFlash*.0000016)*vA*(1.-vS*vS),1.); }` }))
     m.frustumCulled = false; m.visible = false; return m
   }
   async init(progress: (p: number, s: string) => void) {
@@ -68,11 +74,14 @@ export class World {
     progress(0.1, '載入信義區實測圖資'); await this.city.load()
     for (const v of VIEWS) if (v.y === undefined) this.city.clear.push({ x: v.x, z: v.z, r: v.id === 'hill' ? 16 : 14, dir: 0 })
     progress(0.4, '建造 12,321 棟建築'); await nap(); this.city.build()
-    progress(0.65, '人潮進場'); await nap(); this.scene.add(makeCrowd(this.city, VIEWS.filter((v) => v.n)))
+    progress(0.65, '人潮進場'); await nap(); this.crowd = makeCrowd(this.city, VIEWS.filter((v) => v.n)); this.scene.add(this.crowd.group)
     this.controls = new Controls(this.canvas, this.city)
     progress(0.75, '擷取環境光'); await nap(); this.selectShow(5, false); this.env()
     this.goto(0)
-    progress(0.85, '編譯著色器'); await nap(); this.resize(); this.step(0); this.render()
+    progress(0.85, '編譯著色器'); await nap(); const hw = detect(this.r.getContext() as WebGL2RenderingContext)
+    this.apply(this.setting === 'auto' ? hw ?? 'medium' : this.setting); this.warm(); this.detected = hw ?? this.benchmark()
+    if (this.setting === 'auto') this.apply(this.detected)
+    this.step(0); this.render()
     this.ready = true; progress(1, '就緒')
     window.addEventListener('resize', this.resize)
   }
@@ -83,12 +92,29 @@ export class World {
     const e = p.fromScene(s, 0.01, 0.1, 100); this.scene.environment = e.texture; this.scene.environmentIntensity = 1; p.dispose()
   }
   resize = () => {
-    const w = window.innerWidth, h = window.innerHeight, d = this.maxDpr * this.scale
-    this.r.setPixelRatio(d); this.r.setSize(w, h, false); const W = this.r.domElement.width, H = this.r.domElement.height
-    this.post.size(W, H); sparkUniforms.uDepth.value = this.post.scene.depthTexture; this.refl.setSize(Math.max(256, W >> 1), Math.max(256, H >> 1)); this.cam.aspect = w / h; this.cam.updateProjectionMatrix()
+    const w = window.innerWidth, h = window.innerHeight, q = TIERS[this.level], dev = window.devicePixelRatio || 1, d = Math.min(dev, q.dpr), W = Math.floor(w * d), H = Math.floor(h * d), m = q.mirror * Math.min(1, dev / 1.75)
+    this.r.setPixelRatio(Math.min(dev, q.canvas)); this.r.setSize(w, h, false)
+    if (this.post.scene.samples !== q.msaa) { this.post.scene.dispose(); this.post.scene.samples = q.msaa }
+    this.post.size(W, H); U.uReflLod.value = Math.log2(q.mirror / TIERS.high.mirror); this.cut = true; this.gov.settle(); sparkUniforms.uDepth.value = this.post.scene.depthTexture; this.refl.setSize(Math.max(256, Math.floor(w * m)), Math.max(256, Math.floor(h * m))); this.cam.aspect = w / h; this.cam.updateProjectionMatrix()
   }
+  private apply(l: Level) { this.level = l; const q = TIERS[l]; this.wedge.detail = q.lod; this.rib.setStep(q.trail); this.wedge.invalidate(); (this.rain.geometry as THREE.InstancedBufferGeometry).instanceCount = Math.round(9000 * q.rain); this.gov.reset(); this.resize() }
+  setQuality(s: Setting) { this.setting = s; saveSetting(s); this.apply(s === 'auto' ? this.detected : s) }
+  /** draws every kind of effect once behind the title screen, so no shader is compiled in the middle of the show */
+  private warm() {
+    const t = this.t, dead = new Float32Array(20); dead[3] = t - 1; dead[7] = 1e-3; dead[11] = 1
+    this.pts.push(dead, t + 1, t); this.rib.push(dead, t + 1, t); this.pts.flush(t); this.rib.flush(t)
+    const rain = this.show.wx.rain; this.show.wx.rain = 1; this.rain.visible = this.clawd.visible = true; this.lasers.begin(); this.lasers.beam([0, 400, 0], [0, 1, 0], 10, 0.1, [1, 1, 1], 0.003); this.lasers.end()
+    this.smoke.update(this.r, 1 / 30)
+    // with culling off, buildings behind the visitor reach the GPU now rather than when they first turn around
+    const culled: THREE.Object3D[] = []; this.scene.traverse((o) => { if (o.frustumCulled) { culled.push(o); o.frustumCulled = false } })
+    this.render(); this.finish(); for (const o of culled) o.frustumCulled = true
+    this.show.wx.rain = rain; this.rain.visible = rain > 0; this.clawd.visible = false; this.pts.clear(); this.rib.clear()
+  }
+  private finish() { const g = this.r.getContext(); this.r.setRenderTarget(null); g.readPixels(0, 0, 1, 1, g.RGBA, g.UNSIGNED_BYTE, new Uint8Array(4)) }
+  /** only for GPUs that do not reveal their name; the best of several batches, since an idle GPU starts at a low clock */
+  private benchmark(): Level { let best = 1e9; for (let k = 0; k < 6; k++) { const a = performance.now(); for (let i = 0; i < 4; i++) this.render(); this.finish(); best = Math.min(best, (performance.now() - a) / 4); if (best > 60) break } return fromBenchmark(best) }
   viewIx = 0
-  goto(i: number) { const v = VIEWS[i]; if (!v) return; this.viewIx = i; this.controls.fov = v.fov ?? 60; this.cam.fov = this.controls.fov; this.cam.updateProjectionMatrix(); this.controls.place(v.x, v.z, { pitch: v.pitch }, v.y); this.fade = 0; this.cam.position.set(v.x, v.y ?? 1.7, v.z); this.aimClawd() }
+  goto(i: number) { const v = VIEWS[i]; if (!v) return; this.viewIx = i; this.controls.fov = v.fov ?? 60; this.cam.fov = this.controls.fov; this.cam.updateProjectionMatrix(); this.controls.place(v.x, v.z, { pitch: v.pitch }, v.y); this.fade = 0; this.cut = true; this.gov.settle(); this.cam.position.set(v.x, v.y ?? 1.7, v.z); this.aimClawd() }
   selectShow(i: number, play = true) {
     this.showIx = i; this.show = SHOWS[i]; const w = this.show.wx
     windVec(w.dir, U.uWindDir.value); U.uW10.value = w.w10; U.uWA.value = Math.log(w.w100 / w.w10) / Math.LN10
@@ -103,7 +129,7 @@ export class World {
   begin() { this.seek(-10.8); this.playing = true }
   /** jump anywhere: rebuild live stars and pre-roll the smoke */
   seek(t: number) {
-    this.t = t; U.uT.value = t; this.ci = 0; this.pts.clear(); this.rib.clear(); this.fx.glows.length = 0; this.fx.shots = 0; this.smoke.clear(this.r); this.sound.silence(); this.fx.silent = true; CLAWD.start.value = -1e9
+    this.cut = true; this.gov.settle(); this.t = t; U.uT.value = t; this.ci = 0; this.pts.clear(); this.rib.clear(); this.fx.glows.length = 0; this.fx.shots = 0; this.smoke.clear(this.r); this.sound.silence(); this.fx.silent = true; CLAWD.start.value = -1e9
     const from = t - 26; let st = from
     for (; this.ci < this.cues.length && this.cues[this.ci].t <= t; this.ci++) { const c = this.cues[this.ci]; this.fx.now = t
       if (c.t > from) while (st < c.t) { U.uT.value = st; this.smoke.step(this.r, 0.1); st += 0.1 }
@@ -114,10 +140,11 @@ export class World {
   private startClawd() { CLAWD.start.value = CLAWD_T; CLAWD.pos.value.set(0, 604, 0); this.aimClawd() }
   /** face the visitor; not updated while walking, so the figure can be circled */
   private aimClawd() { const p = this.cam.position; CLAWD.yaw.value = Math.atan2(-p.x, p.z); CLAWD.pitch.value = 0.82 * Math.atan2(604 - p.y, Math.hypot(p.x, p.z)) }
-  start() { this.last = performance.now(); const loop = (n: number) => { this.raf = requestAnimationFrame(loop); const dt = Math.min(0.1, (n - this.last) / 1000); this.last = n; this.tune(dt * 1000); this.step(dt); this.render() }; this.raf = requestAnimationFrame(loop) }
+  start() { this.last = performance.now(); const loop = (n: number) => { this.raf = requestAnimationFrame(loop); const ms = n - this.last, dt = Math.min(0.1, ms / 1000); this.last = n; this.tune(ms); this.step(dt); this.render() }; this.raf = requestAnimationFrame(loop) }
   stop() { cancelAnimationFrame(this.raf) }
   dispose() { this.stop(); window.removeEventListener('resize', this.resize); this.controls?.dispose(); void this.sound.ctx?.close(); this.r.dispose() }
-  private tune(ms: number) { this.ft += (ms - this.ft) * 0.05; if (!this.auto || ++this.adapt < 90) return; const s = this.scale; if (this.ft > 21 && s > 0.45) this.scale = Math.max(0.45, s * 0.88); else if (this.ft < 12.5 && s < 1) this.scale = Math.min(1, s * 1.08); else { this.adapt = 45; return } this.adapt = 0; this.resize() }
+  /** choosing 最高 by hand locks the resolution; every other setting may trade pixels for smoothness */
+  private tune(ms: number) { this.ft += (Math.min(ms, 100) - this.ft) * 0.05; if (this.auto && this.setting !== 'high') this.gov.frame(ms, TIERS[this.level].min) }
   /** advance simulation by dt seconds of show time */
   step(dt: number) {
     U.uTime.value += dt; if (this.playing) this.t += dt; const t = this.t; U.uT.value = t; this.fx.now = t - 0.05
@@ -153,27 +180,36 @@ export class World {
     this.hemi.intensity = 1.5 + Math.min(1.1, P * 0.00000035); this.hemi.color.setRGB(0.16 + fl.x * 2e-7, 0.165 + fl.y * 2e-7, 0.19 + fl.z * 2e-7)
   }
   render() {
-    const r = this.r, W = this.post.scene.width, H = this.post.scene.height, c = this.cam; this.frame++
+    const q = TIERS[this.level]; this.post.setView(this.gov.scale)
+    const r = this.r, W = this.post.w, H = this.post.h, c = this.cam; this.frame++
     sparkUniforms.uRes.value.set(W, H); sparkUniforms.uPx.value = H / (2 * Math.tan((c.fov * Math.PI) / 360))
     r.setClearColor(0, 1)
+    if (this.wedge.update(c)) { this.crowd.update(this.wedge); this.city.lod(this.wedge) }
     // planar mirror for wet asphalt, paving and ponds
-    const on = c.position.y < 60 ? 1 : 0; U.uReflOn.value = on
-    if (on) {
+    const on = c.position.y < 60 && this.wedge.low < 0 ? 1 : 0; U.uReflOn.value = on
+    if (on && (this.cut || this.frame % q.mirrorEvery === 0)) {
+      this.cut = false
       const m = this.rcam; m.projectionMatrix.copy(c.projectionMatrix); m.projectionMatrixInverse.copy(c.projectionMatrixInverse)
       const f = _v.set(0, 0, -1).applyQuaternion(c.quaternion), up = _u.set(0, 1, 0).applyQuaternion(c.quaternion); m.position.set(c.position.x, -c.position.y, c.position.z); m.up.set(up.x, -up.y, up.z); m.lookAt(m.position.x + f.x, m.position.y - f.y, m.position.z + f.z); m.updateMatrixWorld()
-      sparkUniforms.uUseDepth.value = 0; const keep = sparkUniforms.uPx.value; sparkUniforms.uPx.value *= 0.5; sparkUniforms.uRes.value.multiplyScalar(0.5); this.rain.visible = false
-      r.setRenderTarget(this.refl); r.autoClear = true; r.clear(); r.render(this.scene, m); r.autoClear = false; r.render(this.fxScene, m); r.autoClear = true
+      const keep = sparkUniforms.uPx.value, mw = this.refl.width, mh = this.refl.height, ty = Math.tan((c.fov * Math.PI) / 360)
+      sparkUniforms.uUseDepth.value = 0; sparkUniforms.uPx.value = mh / (2 * ty); sparkUniforms.uRes.value.set(mw, mh); this.rain.visible = false
+      // the mirror image is upside down: the ground only ever samples it below the horizon line (plus blur and ripples)
+      const top = Math.ceil(clamp((1 - Math.tan(_e.setFromQuaternion(c.quaternion).x) / ty) / 2 + 0.22, 0.05, 1) * mh); this.refl.scissorTest = top < mh; this.refl.scissor.set(0, 0, mw, top)
+      const tx = this.refl.texture; tx.generateMipmaps = false
+      r.setRenderTarget(this.refl); r.autoClear = false; r.clear(); r.render(this.scene, m); r.render(this.fxScene, m)
+      // mipmaps are built once, by an empty pass, because a scissored mip chain comes out wrong
+      tx.generateMipmaps = true; this.refl.scissorTest = false; r.setRenderTarget(this.refl); r.render(this.none, m); r.autoClear = true
       sparkUniforms.uPx.value = keep; sparkUniforms.uRes.value.set(W, H); this.rain.visible = this.show.wx.rain > 0
       U.uReflMat.value.set(0.5, 0, 0, 0.5, 0, 0.5, 0, 0.5, 0, 0, 0.5, 0.5, 0, 0, 0, 1).multiply(m.projectionMatrix).multiply(m.matrixWorldInverse)
     }
     r.setRenderTarget(this.post.scene); r.clear(); r.render(this.scene, c)
     sparkUniforms.uDepth.value = this.post.scene.depthTexture; sparkUniforms.uUseDepth.value = 1
     r.setRenderTarget(this.post.sparks); r.setClearColor(0, 0); r.clear(); r.render(this.fxScene, c)
-    this.smoke.render(r, c, this.post.scene.depthTexture!, this.post.smoke, this.frame, 60)
-    this.post.render(r, { exposure: this.exp, bloom: 0.055 + this.show.wx.rain * 0.05, time: U.uTime.value, fade: sstep(0, 1, this.fade), wide: this.show.wx.rain })
+    this.smoke.render(r, c, this.post.scene.depthTexture!, this.post.smoke, this.frame, q.steps, this.post.view)
+    this.post.render(r, { exposure: this.exp, bloom: 0.055 + this.show.wx.rain * 0.05, time: U.uTime.value, fade: sstep(0, 1, this.fade), wide: this.show.wx.rain, sharp: clamp((r.domElement.width / W - 1.02) * 0.4, 0, 0.16) })
   }
-  snapshot(): Snapshot { return { view: this.viewIx, standby: this.standby, t: this.t, dur: this.show.dur, show: this.showIx, chapter: this.chapter(), shots: this.fx.shots, playing: this.playing, fps: Math.round(1000 / this.ft), fly: this.controls?.fly ?? false, stars: this.pts.live } }
+  snapshot(): Snapshot { return { view: this.viewIx, standby: this.standby, t: this.t, dur: this.show.dur, show: this.showIx, chapter: this.chapter(), shots: this.fx.shots, playing: this.playing, fps: Math.round(1000 / this.ft), setting: this.setting, level: this.level, res: this.gov.scale, fly: this.controls?.fly ?? false, stars: this.pts.live } }
   /** deterministic frame for tests / captures */
   capture(t: number, pre = 3) { this.playing = false; this.auto = false; const a = Math.max(-12, t - pre); this.seek(a); this.playing = true; for (let k = 0; this.t < t && k < 2000; k++) this.step(1 / 30); this.playing = false; this.fade = 1; this.render() }
 }
-const _v = new THREE.Vector3(), _u = new THREE.Vector3()
+const _v = new THREE.Vector3(), _u = new THREE.Vector3(), _e = new THREE.Euler(0, 0, 0, 'YXZ')

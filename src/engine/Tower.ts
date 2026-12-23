@@ -1,5 +1,5 @@
 import * as THREE from 'three'
-import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js'
+import { mergeGeometries, mergeVertices } from 'three/addons/utils/BufferGeometryUtils.js'
 import { patchLit, TIER_Y, U } from './shared'
 
 const W0 = 29.2, W1 = 21.9, WT = 25.9, Y0 = 0, Y1 = 113, YM = 118, MH = 33.6
@@ -116,14 +116,15 @@ export class Tower {
     const metal = new THREE.MeshStandardMaterial({ color: 0x8f9896, roughness: 0.32, metalness: 0.9 })
     patchLit(metal, { key: 'towerMetal', uniforms: mU, vert: 'attribute float aM; varying float vM;', vertMain: 'vM=aM;', frag: 'varying float vM; uniform vec3 uMod[11];', fragEmissive: 'totalEmissiveRadiance+=uMod[int(vM+.5)]*.55;' })
     const geos: THREE.BufferGeometry[] = []
-    const put = (g: THREE.BufferGeometry, m: THREE.Matrix4, mod: number) => { const q = (g.index ? g.toNonIndexed() : g.clone()).applyMatrix4(m); q.deleteAttribute('uv'); q.setAttribute('aM', new THREE.Float32BufferAttribute(new Float32Array(q.attributes.position.count).fill(mod), 1)); geos.push(q) }
+    const put = (g: THREE.BufferGeometry, m: THREE.Matrix4, mod: number) => { const q = g.clone().applyMatrix4(m); q.setAttribute('aM', new THREE.Float32BufferAttribute(new Float32Array(q.attributes.position.count).fill(mod), 1)); geos.push(q) }
+    const weld = (g: THREE.BufferGeometry) => { g.deleteAttribute('uv'); return mergeVertices(g) }
     const M = (x: number, y: number, z: number, ry = 0, s = 1) => new THREE.Matrix4().makeRotationY(ry).setPosition(x, y, z).multiply(new THREE.Matrix4().makeScale(s, s, s))
-    const ruyi = (() => { const s = new THREE.Shape(); s.moveTo(-4.4, 0); s.bezierCurveTo(-6.4, 1.2, -5.6, 4.4, -3.2, 3.9); s.bezierCurveTo(-3.4, 6.4, -1.2, 7.4, 0, 8.6); s.bezierCurveTo(1.2, 7.4, 3.4, 6.4, 3.2, 3.9); s.bezierCurveTo(5.6, 4.4, 6.4, 1.2, 4.4, 0); s.closePath()
+    const ruyi = weld((() => { const s = new THREE.Shape(); s.moveTo(-4.4, 0); s.bezierCurveTo(-6.4, 1.2, -5.6, 4.4, -3.2, 3.9); s.bezierCurveTo(-3.4, 6.4, -1.2, 7.4, 0, 8.6); s.bezierCurveTo(1.2, 7.4, 3.4, 6.4, 3.2, 3.9); s.bezierCurveTo(5.6, 4.4, 6.4, 1.2, 4.4, 0); s.closePath()
       for (const x of [-2.6, 2.6]) { const h = new THREE.Path(); h.absarc(x, 2, 0.95, 0, 6.283, true); s.holes.push(h) }
-      const e = new THREE.ExtrudeGeometry(s, { depth: 0.9, bevelEnabled: true, bevelSize: 0.28, bevelThickness: 0.3, bevelSegments: 2, curveSegments: 14 }); e.translate(0, 0, -0.45); return e })()
-    const coin = (() => { const s = new THREE.Shape(); s.absarc(0, 0, 5.4, 0, 6.283, false); const h = new THREE.Path(); h.moveTo(-1.5, -1.5); h.lineTo(-1.5, 1.5); h.lineTo(1.5, 1.5); h.lineTo(1.5, -1.5); h.closePath(); s.holes.push(h); return new THREE.ExtrudeGeometry(s, { depth: 0.8, bevelEnabled: true, bevelSize: 0.3, bevelThickness: 0.3, curveSegments: 48 }) })()
-    const coinRim = new THREE.TorusGeometry(5, 0.42, 8, 48)
-    const dragon = new THREE.TorusKnotGeometry(0.95, 0.36, 48, 6, 2, 3)
+      const e = new THREE.ExtrudeGeometry(s, { depth: 0.9, bevelEnabled: true, bevelSize: 0.28, bevelThickness: 0.3, bevelSegments: 2, curveSegments: 14 }); e.translate(0, 0, -0.45); return e })())
+    const coin = weld((() => { const s = new THREE.Shape(); s.absarc(0, 0, 5.4, 0, 6.283, false); const h = new THREE.Path(); h.moveTo(-1.5, -1.5); h.lineTo(-1.5, 1.5); h.lineTo(1.5, 1.5); h.lineTo(1.5, -1.5); h.closePath(); s.holes.push(h); return new THREE.ExtrudeGeometry(s, { depth: 0.8, bevelEnabled: true, bevelSize: 0.3, bevelThickness: 0.3, curveSegments: 48 }) })())
+    const coinRim = weld(new THREE.TorusGeometry(5, 0.42, 8, 48))
+    const dragon = weld(new THREE.TorusKnotGeometry(0.95, 0.36, 48, 6, 2, 3))
     for (let k = 0; k < 4; k++) {
       const ry = (k * Math.PI) / 2, c = Math.cos(ry), s = Math.sin(ry), at = (x: number, z: number): [number, number] => [x * c + z * s, -x * s + z * c]
       for (let i = 0; i < 8; i++) {
@@ -133,7 +134,7 @@ export class Tower {
       const [x, z] = at(0, W1 + 0.7); put(coin, M(x, 105, z, ry), 0); const [x2, z2] = at(0, W1 + 1.8); put(coinRim, M(x2, 105, z2, ry), 0)
     }
     // vertical fins on the main faces
-    const fin = new THREE.BoxGeometry(0.28, 1, 0.5)
+    const fin = weld(new THREE.BoxGeometry(0.28, 1, 0.5))
     for (let k = 0; k < 4; k++) for (let i = 0; i < 8; i++) for (let f = -5; f <= 5; f++) {
       const a = new THREE.Vector3(f * 3.35, YM + i * MH, W1 + 0.12), b = new THREE.Vector3(f * 3.95, YM + (i + 1) * MH - 1.9, WT + 0.12), d = b.clone().sub(a), m = new THREE.Matrix4().compose(a.clone().add(b).multiplyScalar(0.5), new THREE.Quaternion().setFromUnitVectors(new THREE.Vector3(0, 1, 0), d.clone().normalize()), new THREE.Vector3(1, d.length(), 1))
       put(fin, new THREE.Matrix4().makeRotationY((k * Math.PI) / 2).multiply(m), i + 1)
@@ -142,7 +143,7 @@ export class Tower {
     const pts: [number, number][] = [[7.4, 439], [7.8, 441], [6.6, 443.5], [7, 446.5], [4.2, 448.6], [3.2, 449]]
     for (let i = 0; i < 10; i++) { const y = 449 + i * 4.4, r = 2.9 * (1 - i * 0.075); pts.push([r * 0.78, y], [r, y + 1.6], [r, y + 2.9], [r * 0.72, y + 4.1]) }
     pts.push([0.62, 493.4], [0.5, 500], [0.22, 508], [0, 508])
-    put(new THREE.LatheGeometry(pts.map(([a, b]) => new THREE.Vector2(a, b)), 28), new THREE.Matrix4(), 10)
+    put(weld(new THREE.LatheGeometry(pts.map(([a, b]) => new THREE.Vector2(a, b)), 28)), new THREE.Matrix4(), 10)
     const orn = new THREE.Mesh(mergeGeometries(geos)!, metal); this.group.add(orn)
 
     // aircraft warning light

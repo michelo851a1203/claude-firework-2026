@@ -16,7 +16,7 @@ export class Lasers {
         void main(){ float L=iA.w; float s=position.x*position.x; vec3 p=iA.xyz+iB.xyz*L*s; vec3 V=normalize(cameraPosition-p); vec3 sd=normalize(cross(iB.xyz,V)); float d=distance(cameraPosition,p); float w=iB.w*(1.+s*L*.0035); float mn=1.1*d/uPx; float ww=max(w,mn);
           p+=sd*position.y*ww; gl_Position=projectionMatrix*viewMatrix*vec4(p,1.); float mie=.35+1.8*pow(max(0.,dot(-iB.xyz,V)),0.)*pow(max(0.,dot(iB.xyz,V))*.5+.5,6.); vC=iC*w/ww*mie; vU=vec2(s,position.y); vL=L; }`,
       fragmentShader: `varying vec3 vC; varying vec2 vU; varying float vL; uniform sampler2D uDepth; uniform float uUseDepth,uTime; uniform vec2 uRes; ${GLSL_HASH}
-        void main(){ if(uUseDepth>.5&&gl_FragCoord.z>texture2D(uDepth,gl_FragCoord.xy/uRes).r+1e-6) discard; float e=exp(-vU.y*vU.y*4.); float h=.6+.6*vn2(vec2(vU.x*vL*.05-uTime*.6,vL)); gl_FragColor=vec4(vC*e*h*pow(1.-vU.x,1.4),1.); }`,
+        void main(){ if(uUseDepth>.5&&gl_FragCoord.z>texelFetch(uDepth,ivec2(gl_FragCoord.xy),0).r+1e-6) discard; float e=exp(-vU.y*vU.y*4.); float h=.6+.6*vn2(vec2(vU.x*vL*.05-uTime*.6,vL)); gl_FragColor=vec4(vC*e*h*pow(1.-vU.x,1.4),1.); }`,
     }))
     this.mesh.frustumCulled = false
   }
