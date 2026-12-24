@@ -46,6 +46,9 @@ header .wx { color: #cbc4b8; font-variant-numeric: tabular-nums; }
 footer button:disabled { opacity: 0.4; cursor: default; }
 .again { position: absolute; left: 50%; bottom: 120px; translate: -50% 0; padding: 13px 28px; background: #f3efe8; color: #14110d; font-weight: 600; border-radius: 4px; }
 
+.hint { position: absolute; left: 50%; bottom: max(48px, env(safe-area-inset-bottom)); translate: -50% 0; padding: 10px 20px; border-radius: 6px; background: rgb(10 10 14 / 0.6); font-size: 15px; white-space: nowrap; pointer-events: none; animation: hint 3.2s both; }
+@keyframes hint { 0% { opacity: 0; } 10%, 75% { opacity: 1; } 100% { opacity: 0; visibility: hidden; } }
+
 footer { position: absolute; left: 0; right: 0; bottom: 0; display: flex; align-items: center; gap: 16px; padding: 14px max(24px, env(safe-area-inset-right)) max(16px, env(safe-area-inset-bottom)) max(24px, env(safe-area-inset-left)); font-size: 14px; background: linear-gradient(to top, rgb(5 5 8 / 0.78), transparent); }
 footer button { min-height: 36px; white-space: nowrap; color: #e6e0d6; }
 footer button:hover, footer button[aria-expanded='true'] { color: var(--ac); }
@@ -85,6 +88,7 @@ aside { position: absolute; right: max(18px, env(safe-area-inset-right)); bottom
   header { top: 72px; left: 16px; max-width: 80vw; } footer { gap: 12px; padding-inline: 14px; font-size: 13px; } footer .opt { display: none; } .cap { bottom: 226px; left: 16px; }
 }
 @media (max-width: 700px) {
+  footer { gap: 10px; } footer .end { display: none; }
   .ready { top: auto; bottom: 72px; left: 16px; right: 16px; width: auto; } .ready div { flex-direction: row; overflow-x: auto; scroll-snap-type: x proximity; } .ready div button { width: 186px; padding: 9px 12px; scroll-snap-align: start; }
 }
 @media (prefers-reduced-motion: reduce) { .count { animation-name: none; } }

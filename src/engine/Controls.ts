@@ -3,13 +3,16 @@ import type { City } from './City'
 import { clamp } from './shared'
 
 const EYE = 1.66
-const DOUBLE_TAP = 300 // ms between two presses of W
+const DOUBLE_TAP = 300 // ms between two presses of W, or two taps on the screen
 /** first-person walker: mouse / trackpad / touch look, WASD, double-tap W to run, Space to jump, F to fly */
 export class Controls {
   yaw = 0; pitch = 0.3; fov = 60; fly = false; locked = false
   pos = new THREE.Vector3(); vel = new THREE.Vector3()
   stick = { x: 0, y: 0 }
   onFly: (f: boolean) => void = () => {}
+  onDoubleTap: () => void = () => {}
+  /** the current click only dismisses a menu: do not capture the mouse with it */
+  skipLock = false
   private keys = new Set<string>(); private grounded = true; private bob = 0; private ty = 0; private tp = 0.3; private el: HTMLElement; private city: City; private off: (() => void)[] = []; private jumpQ = 0; private far = 0; private run = false; private tapT = -1e9
   constructor(el: HTMLElement, city: City) {
     this.el = el; this.city = city
@@ -21,13 +24,19 @@ export class Controls {
     on(window, 'keyup', (e: KeyboardEvent) => { this.keys.delete(e.code); if (e.code === 'KeyW' || e.code === 'ArrowUp') this.run = false }); on(window, 'blur', () => { this.keys.clear(); this.run = false })
     on(document, 'pointerlockchange', () => { this.locked = document.pointerLockElement === el })
     on(document, 'mousemove', (e: MouseEvent) => { if (this.locked && Math.abs(e.movementX) < 300 && Math.abs(e.movementY) < 300) this.look(e.movementX, e.movementY, 0.0021) })
-    const pts = new Map<number, { x: number; y: number }>(); let pinch = 0, moved = 0
-    on(el, 'pointerdown', (e: PointerEvent) => { if (this.locked) return; pts.set(e.pointerId, { x: e.clientX, y: e.clientY }); moved = 0; el.setPointerCapture(e.pointerId) })
+    const pts = new Map<number, { x: number; y: number }>(); let pinch = 0, moved = 0, multi = false, downT = 0, tap = { t: -1e9, x: 0, y: 0 }
+    on(el, 'pointerdown', (e: PointerEvent) => { if (this.locked) return; pts.set(e.pointerId, { x: e.clientX, y: e.clientY }); moved = 0; if (pts.size === 1) { multi = false; downT = e.timeStamp } else multi = true; el.setPointerCapture(e.pointerId) })
     on(el, 'pointermove', (e: PointerEvent) => { const p = pts.get(e.pointerId); if (!p || this.locked) return; const dx = e.clientX - p.x, dy = e.clientY - p.y; moved += Math.abs(dx) + Math.abs(dy)
       if (pts.size === 2) { p.x = e.clientX; p.y = e.clientY; const [a, b] = [...pts.values()], d = Math.hypot(a.x - b.x, a.y - b.y); if (pinch) this.zoom((pinch - d) * 0.08); pinch = d; return }
       this.look(-dx, -dy, 0.0034); p.x = e.clientX; p.y = e.clientY })
-    const up = (e: PointerEvent) => { pts.delete(e.pointerId); pinch = 0; if (e.type === 'pointerup' && e.pointerType === 'mouse' && moved < 5 && !this.locked) this.lock() }
+    const up = (e: PointerEvent) => { const held = pts.delete(e.pointerId); pinch = 0; const skip = this.skipLock; this.skipLock = false; if (e.type !== 'pointerup' || this.locked) return
+      if (e.pointerType === 'mouse') { if (moved < 5 && !skip) this.lock(); return }
+      // two quick, still, one-finger taps close together
+      if (!held || multi || moved > 14 || e.timeStamp - downT > DOUBLE_TAP) { tap.t = -1e9; return }
+      if (downT - tap.t < DOUBLE_TAP && Math.hypot(e.clientX - tap.x, e.clientY - tap.y) < 48) { tap.t = -1e9; this.onDoubleTap() } else tap = { t: e.timeStamp, x: e.clientX, y: e.clientY } }
     on(el, 'pointerup', up); on(el, 'pointercancel', up)
+    // no emulated click after a touch: it could land on a button that has just come back
+    on(el, 'touchend', (e: TouchEvent) => { if (e.cancelable) e.preventDefault() }, { passive: false })
     // two-finger trackpad scroll looks around, pinch zooms; a notched mouse wheel zooms
     on(el, 'wheel', (e: WheelEvent) => { e.preventDefault(); if (e.ctrlKey) this.zoom(e.deltaY * 0.35); else if (e.deltaMode === 1 || (e.deltaX === 0 && Math.abs(e.deltaY) >= 100)) this.zoom(Math.sign(e.deltaY) * 3); else this.look(e.deltaX, e.deltaY, 0.0016) }, { passive: false })
   }
